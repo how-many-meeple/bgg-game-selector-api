@@ -35,7 +35,13 @@ object CollectionItem:
   def datesByIdString(items: List[CollectionItem]): Map[String, String] =
     items.flatMap(item => item.lastModified.map(item.id.asString -> _)).toMap
 
-case class CollectionResult(games: List[GameData], lastModifiedByGame: Map[GameId, String])
+case class CollectionResult(games: List[GameData], lastModifiedByGame: Map[GameId, String]):
+  // How many of this collection's expansions expand each base game. Games with none are absent.
+  def ownedExpansionCounts: Map[GameId, Int] =
+    games
+      .filter(_.expansion)
+      .flatMap(_.expands.distinct)
+      .groupMapReduce(identity)(_ => 1)(_ + _)
 
 enum SourceType:
   case Collection, GeeKList, Hot, Plays
@@ -71,7 +77,9 @@ case class GameData(
     playerSuggestions: List[PlayerSuggestion],
     usersRated: Option[Int],
     image: Option[String] = None,
-    thumbnail: Option[String] = None
+    thumbnail: Option[String] = None,
+    // For an expansion, the base games it expands (BGG's inbound boardgameexpansion links)
+    expands: List[GameId] = Nil
 ):
   def toJson: io.circe.Json = GameData.encoder(this)
 
@@ -107,7 +115,8 @@ object GameData:
       ),
       "suggested_players" -> suggestions,
       "image" -> g.image.fold(Json.Null)(Json.fromString),
-      "thumbnail" -> g.thumbnail.fold(Json.Null)(Json.fromString)
+      "thumbnail" -> g.thumbnail.fold(Json.Null)(Json.fromString),
+      "expands" -> Json.fromValues(g.expands.map(Encoder[GameId].apply))
     )
   }
 
@@ -134,6 +143,8 @@ object GameData:
         .as[Option[Map[String, PlayerResult]]]
       image <- c.downField("image").as[Option[String]]
       thumbnail <- c.downField("thumbnail").as[Option[String]]
+      // Absent on games cached before this field existed
+      expands <- c.downField("expands").as[Option[List[GameId]]]
     yield
       val playerSuggestions = suggestedPlayers
         .getOrElse(Map.empty)
@@ -161,7 +172,8 @@ object GameData:
         playerSuggestions,
         usersRated,
         image,
-        thumbnail
+        thumbnail,
+        expands.getOrElse(Nil)
       )
   }
 

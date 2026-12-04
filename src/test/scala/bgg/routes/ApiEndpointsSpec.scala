@@ -138,6 +138,29 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       val json = parseJson(response.body).getOrElse(Json.Null).asArray.get.head
       json.hcursor.get[String]("lastmodified").toOption shouldBe Some("2022-03-15")
 
+    "count each game's owned expansions, including expansions filtered out of the list" in:
+      val wingspan = testGame(1, "Wingspan")
+      val catan = testGame(2, "Catan")
+      def expansion(id: Int, expands: Int*) =
+        testGame(id, s"Expansion $id").copy(expansion = true, expands = expands.map(GameId(_)).toList)
+      val client = stubClient(
+        collectionItems = Some(Right(List(1, 2, 10, 11, 12).map(id => CollectionItem(GameId(id), None)))),
+        gamesResult = Right(List(wingspan, catan, expansion(10, 1), expansion(11, 1), expansion(12, 99)))
+      )
+      val endpoints = makeEndpoints(client)
+      val backend = makeBackend(endpoints)
+      val response = basicRequest
+        .get(uri"http://test/collection/testuser")
+        .header("Bgg-Field-Whitelist", "id,owned_expansions")
+        .response(asStringAlways)
+        .send(backend)
+
+      response.code shouldBe StatusCode.Ok
+      val games = parseJson(response.body).getOrElse(Json.Null).asArray.get
+      val counts =
+        games.map(g => g.hcursor.get[Int]("id").toOption.get -> g.hcursor.get[Int]("owned_expansions").toOption).toMap
+      counts shouldBe Map(1 -> Some(2), 2 -> Some(0))
+
     "return 404 when user not found" in:
       val client = stubClient(collectionResult = Left(Fail.BggUserNotFound("ghost")))
       val endpoints = makeEndpoints(client)
