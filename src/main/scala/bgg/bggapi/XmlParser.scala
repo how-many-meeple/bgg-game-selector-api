@@ -26,6 +26,7 @@ private[bggapi] object XmlParser:
       val expansion = (item \ "@type").text == "boardgameexpansion"
       val mechanics = attrValues(item \ "link", "boardgamemechanic")
       val categories = attrValues(item \ "link", "boardgamecategory")
+      val expands = expandedBaseGames(item \ "link")
       val suggestions = parsePollSuggestions(item)
 
       val stats = (item \ "statistics" \ "ratings").headOption
@@ -52,7 +53,8 @@ private[bggapi] object XmlParser:
         playerSuggestions = suggestions,
         usersRated = usersRated,
         image = image,
-        thumbnail = thumbnail
+        thumbnail = thumbnail,
+        expands = expands
       )
     }
 
@@ -118,6 +120,15 @@ private[bggapi] object XmlParser:
 
   private def doubleAttr(nodes: NodeSeq, attr: String): Option[Double] =
     nodes.headOption.flatMap(n => (n \ attr).text.toDoubleOption)
+
+  // On an expansion, inbound boardgameexpansion links name the base games it expands. A base
+  // game's own (outbound) links list its expansions instead, so they are skipped.
+  private def expandedBaseGames(links: NodeSeq): List[GameId] =
+    links
+      .filter(n => (n \ "@type").text == "boardgameexpansion" && (n \ "@inbound").text == "true")
+      .flatMap(n => (n \ "@id").text.toIntOption)
+      .map(GameId(_))
+      .toList
 
   private def attrValues(links: NodeSeq, linkType: String): List[String] =
     links.filter(n => (n \ "@type").text == linkType).map(n => (n \ "@value").text).toList

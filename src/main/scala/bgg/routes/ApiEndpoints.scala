@@ -82,10 +82,18 @@ class ApiEndpoints(
         }
     }
 
+  // Expansion counts are taken over the whole collection, before filtering, so a game still
+  // reports the expansions its owner has even when expansions are filtered out of the list.
   private def collectionJson(result: CollectionResult, filters: GameFilters): List[Json] =
+    val expansionCounts = result.ownedExpansionCounts
     val enriched = GameFilter(result.games, filters).map { game =>
       val lastModified = result.lastModifiedByGame.get(game.id).fold(Json.Null)(Json.fromString)
-      game.toJson.deepMerge(Json.obj("lastmodified" -> lastModified))
+      game.toJson.deepMerge(
+        Json.obj(
+          "lastmodified" -> lastModified,
+          "owned_expansions" -> Json.fromInt(expansionCounts.getOrElse(game.id, 0))
+        )
+      )
     }
     FieldReduction.filterFields(enriched, filters.fieldWhitelist)
 
