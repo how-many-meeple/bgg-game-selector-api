@@ -94,7 +94,10 @@ Returns service status and cache backend.
 
 ### GET /collection/:username
 
-Games from a BGG user's collection, filtered via headers.
+Games from a BGG user's collection, filtered via headers. Each game also carries:
+
+- `lastmodified`: when the game entered the user's collection (`YYYY-MM-DD`, or `null`).
+- `owned_expansions`: how many expansions for this game the user owns. Counted across the whole collection, so it is correct even when expansions are filtered out of the response. Expansions cached before the `expands` field existed count as expanding nothing until their cache entry refreshes (7 days).
 
 ### GET /geeklist/:id
 
@@ -123,6 +126,7 @@ GET /game/174430
   "image": "https://cf.geekdo-images.com/sZYp_3BTDGjh2unaZfZmuA__original/img/...",
   "thumbnail": "https://cf.geekdo-images.com/sZYp_3BTDGjh2unaZfZmuA__thumb/img/...",
   "expansion": false,
+  "expands": [],
   "mechanics": ["Action Queue", "Campaign / Battle Card Driven", "Hand Management"],
   "categories": ["Adventure", "Exploration", "Fantasy", "Fighting"],
   "stats": {
@@ -136,6 +140,8 @@ GET /game/174430
   }
 }
 ```
+
+`expands` lists the base game ids an expansion expands (empty for a base game).
 
 **Error (404):**
 ```json

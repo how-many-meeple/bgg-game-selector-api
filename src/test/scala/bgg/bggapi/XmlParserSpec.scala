@@ -226,6 +226,30 @@ class XmlParserSpec extends AnyWordSpec with Matchers:
       result should have size 1
       result.head.expansion shouldBe true
 
+    "record the base games an expansion expands" in:
+      val xml =
+        <items>
+          <item type="boardgameexpansion" id="290837">
+            <name type="primary" value="Wingspan: European Expansion"/>
+            <link type="boardgamemechanic" value="Hand Management"/>
+            <link type="boardgameexpansion" id="266192" value="Wingspan" inbound="true"/>
+            <link type="boardgameexpansion" id="300001" value="Wingspan Asia" inbound="true"/>
+          </item>
+        </items>
+
+      XmlParser.parseThings(xml).head.expands shouldBe List(GameId(266192), GameId(300001))
+
+    "not treat a base game's list of its own expansions as expanding them" in:
+      val xml =
+        <items>
+          <item type="boardgame" id="266192">
+            <name type="primary" value="Wingspan"/>
+            <link type="boardgameexpansion" id="290837" value="Wingspan: European Expansion"/>
+          </item>
+        </items>
+
+      XmlParser.parseThings(xml).head.expands shouldBe empty
+
     "use primary name and ignore alternates" in:
       val xml =
         <items>
