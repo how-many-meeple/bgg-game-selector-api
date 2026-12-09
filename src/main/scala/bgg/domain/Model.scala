@@ -79,7 +79,10 @@ case class GameData(
     image: Option[String] = None,
     thumbnail: Option[String] = None,
     // For an expansion, the base games it expands (BGG's inbound boardgameexpansion links)
-    expands: List[GameId] = Nil
+    expands: List[GameId] = Nil,
+    // For a base game, every expansion BGG lists for it (its outbound boardgameexpansion links).
+    // None when unknown: cached before this field existed, so refetch from BGG to learn it.
+    expansionIds: Option[List[GameId]] = None
 ):
   def toJson: io.circe.Json = GameData.encoder(this)
 
@@ -116,7 +119,8 @@ object GameData:
       "suggested_players" -> suggestions,
       "image" -> g.image.fold(Json.Null)(Json.fromString),
       "thumbnail" -> g.thumbnail.fold(Json.Null)(Json.fromString),
-      "expands" -> Json.fromValues(g.expands.map(Encoder[GameId].apply))
+      "expands" -> Json.fromValues(g.expands.map(Encoder[GameId].apply)),
+      "expansion_ids" -> g.expansionIds.fold(Json.Null)(ids => Json.fromValues(ids.map(Encoder[GameId].apply)))
     )
   }
 
@@ -145,6 +149,8 @@ object GameData:
       thumbnail <- c.downField("thumbnail").as[Option[String]]
       // Absent on games cached before this field existed
       expands <- c.downField("expands").as[Option[List[GameId]]]
+      // Absent (unknown) on games cached before this field existed
+      expansionIds <- c.downField("expansion_ids").as[Option[List[GameId]]]
     yield
       val playerSuggestions = suggestedPlayers
         .getOrElse(Map.empty)
@@ -173,7 +179,8 @@ object GameData:
         usersRated,
         image,
         thumbnail,
-        expands.getOrElse(Nil)
+        expands.getOrElse(Nil),
+        expansionIds
       )
   }
 

@@ -27,6 +27,7 @@ private[bggapi] object XmlParser:
       val mechanics = attrValues(item \ "link", "boardgamemechanic")
       val categories = attrValues(item \ "link", "boardgamecategory")
       val expands = expandedBaseGames(item \ "link")
+      val expansionIds = ownExpansions(item \ "link")
       val suggestions = parsePollSuggestions(item)
 
       val stats = (item \ "statistics" \ "ratings").headOption
@@ -54,7 +55,8 @@ private[bggapi] object XmlParser:
         usersRated = usersRated,
         image = image,
         thumbnail = thumbnail,
-        expands = expands
+        expands = expands,
+        expansionIds = Some(expansionIds)
       )
     }
 
@@ -126,6 +128,14 @@ private[bggapi] object XmlParser:
   private def expandedBaseGames(links: NodeSeq): List[GameId] =
     links
       .filter(n => (n \ "@type").text == "boardgameexpansion" && (n \ "@inbound").text == "true")
+      .flatMap(n => (n \ "@id").text.toIntOption)
+      .map(GameId(_))
+      .toList
+
+  // A base game's outbound boardgameexpansion links list every expansion BGG knows for it.
+  private def ownExpansions(links: NodeSeq): List[GameId] =
+    links
+      .filter(n => (n \ "@type").text == "boardgameexpansion" && (n \ "@inbound").text != "true")
       .flatMap(n => (n \ "@id").text.toIntOption)
       .map(GameId(_))
       .toList

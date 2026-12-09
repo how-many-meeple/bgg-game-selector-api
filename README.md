@@ -127,6 +127,7 @@ GET /game/174430
   "thumbnail": "https://cf.geekdo-images.com/sZYp_3BTDGjh2unaZfZmuA__thumb/img/...",
   "expansion": false,
   "expands": [],
+  "expansion_ids": [228060, 239188],
   "mechanics": ["Action Queue", "Campaign / Battle Card Driven", "Hand Management"],
   "categories": ["Adventure", "Exploration", "Fantasy", "Fighting"],
   "stats": {
@@ -141,12 +142,16 @@ GET /game/174430
 }
 ```
 
-`expands` lists the base game ids an expansion expands (empty for a base game).
+`expands` lists the base game ids an expansion expands (empty for a base game). `expansion_ids` lists every expansion BGG knows for the game; it is `null` on a game cached before the field existed, until its cache entry refreshes.
 
 **Error (404):**
 ```json
 {"error": "Game 99999 not found"}
 ```
+
+### GET /game/:id/expansions
+
+Every expansion BGG lists for the game, as full game records sorted by name; `[]` when it has none. Filter fields with `Bgg-Field-Whitelist`. Uncached expansions are fetched from BGG in batches of 20, so a large family is slow on first request. A base game cached before `expansion_ids` existed is refetched from BGG and its cache entry replaced. Returns 404 when the game is not found.
 
 ### GET /hot
 

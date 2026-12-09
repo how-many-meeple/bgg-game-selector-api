@@ -29,6 +29,15 @@ class SqliteGameCache(dbPath: String)
     }
     logger.debug(s"Cached game ${game.id.value} (${game.name})")
 
+  def replace(game: GameData, now: Instant): Unit =
+    withStatement(conn, "INSERT OR REPLACE INTO cached_game (id, cache_timestamp, data) VALUES (?,?,?)") { ps =>
+      ps.setString(1, game.id.asString)
+      ps.setLong(2, now.getEpochSecond)
+      ps.setString(3, game.asJson.noSpaces)
+      ps.executeUpdate(): Unit
+    }
+    logger.debug(s"Replaced cached game ${game.id.value} (${game.name})")
+
   def load(id: GameId): Option[GameData] =
     withStatement(conn, "SELECT cache_timestamp, data FROM cached_game WHERE id=?") { ps =>
       ps.setString(1, id.asString)

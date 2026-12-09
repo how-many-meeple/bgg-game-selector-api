@@ -411,6 +411,43 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       json.hcursor.get[String]("name").toOption shouldBe Some("Catan")
       json.hcursor.keys.map(_.toSet) shouldBe Some(Set("name", "id"))
 
+  "GET /game/:id/expansions" should:
+    "return the game's expansions sorted by name, honouring the field whitelist" in:
+      gameCache.save(testGame(10, "Wingspan").copy(expansionIds = Some(List(GameId(21), GameId(20)))), Instant.now())
+      gameCache.save(testGame(20, "Wingspan: European").copy(expansion = true), Instant.now())
+      gameCache.save(testGame(21, "Wingspan: Oceania").copy(expansion = true), Instant.now())
+      val backend = makeBackend(makeEndpoints(stubClient()))
+      val response = basicRequest
+        .get(uri"http://test/game/10/expansions")
+        .header("Bgg-Field-Whitelist", "id,name")
+        .response(asStringAlways)
+        .send(backend)
+
+      response.code shouldBe StatusCode.Ok
+      val games = parseJson(response.body).flatMap(_.as[List[Json]]).getOrElse(Nil)
+      games.flatMap(_.hcursor.get[String]("name").toOption) shouldBe List("Wingspan: European", "Wingspan: Oceania")
+      games.flatMap(_.hcursor.keys.map(_.toSet)) shouldBe List(Set("id", "name"), Set("id", "name"))
+
+    "return an empty list for a game without expansions" in:
+      gameCache.save(testGame(1, "Solo").copy(expansionIds = Some(Nil)), Instant.now())
+      val backend = makeBackend(makeEndpoints(stubClient()))
+      val response = basicRequest
+        .get(uri"http://test/game/1/expansions")
+        .response(asStringAlways)
+        .send(backend)
+
+      response.code shouldBe StatusCode.Ok
+      response.body shouldBe "[]"
+
+    "return 404 when the game is not found anywhere" in:
+      val backend = makeBackend(makeEndpoints(stubClient(gamesResult = Right(Nil))))
+      val response = basicRequest
+        .get(uri"http://test/game/99999/expansions")
+        .response(asStringAlways)
+        .send(backend)
+
+      response.code shouldBe StatusCode.NotFound
+
   "GET /geeklist/:id" should:
     "return 200 with games on success" in:
       val client = stubClient(

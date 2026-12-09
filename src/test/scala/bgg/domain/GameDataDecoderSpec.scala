@@ -158,6 +158,27 @@ class GameDataDecoderSpec extends AnyWordSpec with Matchers:
       decode[GameData](json).map(_.expands) shouldBe Right(Nil)
     }
 
+    "decode a cached game from before expansion_ids existed as unknown" in {
+      val json = """{
+        "id": 1, "name": "Old Entry", "yearpublished": null, "minplayers": null,
+        "maxplayers": null, "minplaytime": null, "maxplaytime": null,
+        "playingtime": null, "expansion": false, "stats": {}
+      }"""
+
+      decode[GameData](json).map(_.expansionIds) shouldBe Right(None)
+    }
+
+    "round-trip a base game's expansion list, including an empty one" in {
+      val withExpansions = bgg.TestFixtures
+        .testGame(266192, "Wingspan")
+        .copy(expansionIds = Some(List(GameId(290837), GameId(300905))))
+      val withNone = bgg.TestFixtures.testGame(1, "Solo").copy(expansionIds = Some(Nil))
+
+      for original <- List(withExpansions, withNone) do
+        val json = io.circe.syntax.EncoderOps(original).asJson.noSpaces
+        decode[GameData](json) shouldBe Right(original)
+    }
+
     "round-trip an expansion's base games" in {
       val original = bgg.TestFixtures
         .testGame(290837, "Wingspan: European Expansion")

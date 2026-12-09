@@ -420,6 +420,12 @@ Resources:
             RestApiId: !Ref ApiGateway
             Path: /game/{game_id}
             Method: GET
+        GetGameExpansions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApiGateway
+            Path: /game/{game_id}/expansions
+            Method: GET
         Plays:
           Type: Api
           Properties:
