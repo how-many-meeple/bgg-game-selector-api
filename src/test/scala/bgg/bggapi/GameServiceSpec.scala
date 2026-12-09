@@ -284,6 +284,52 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
       val result = service.resolveCollection("  DaVe ").toOption.get
       result.games.map(_.id) shouldBe List(GameId(1))
 
+  "resolveExpansions" should:
+    def byIdClient(games: GameData*)(onFetch: List[GameId] => Unit = _ => ()): BggClient = new BggClient:
+      private val byId = games.map(g => g.id -> g).toMap
+      def fetchCollection(username: String, retries: Int): Either[Fail, List[CollectionItem]] = Right(Nil)
+      def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
+      def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
+      def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
+        onFetch(ids)
+        Right(ids.flatMap(byId.get))
+      def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+      def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
+
+    val base = testGame(10, "Wingspan").copy(expansionIds = Some(List(GameId(21), GameId(20))))
+    val europe = testGame(20, "Wingspan: European").copy(expansion = true, expands = List(GameId(10)))
+    val oceania = testGame(21, "Wingspan: Oceania").copy(expansion = true, expands = List(GameId(10)))
+
+    "return every expansion a cached base game lists, sorted by name" in:
+      gameCache.save(base, Instant.now())
+      val service =
+        GameService(byIdClient(europe, oceania)(), TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now())
+
+      service.resolveExpansions(GameId(10)).map(_.map(_.name)) shouldBe
+        Right(List("Wingspan: European", "Wingspan: Oceania"))
+
+    "refetch a base game cached before its expansion list was recorded" in:
+      gameCache.save(base.copy(expansionIds = None), Instant.now())
+      val fetched = mutable.ListBuffer.empty[List[GameId]]
+      val client = byIdClient(base, europe, oceania)(ids => fetched += ids)
+      val service = GameService(client, TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now())
+
+      service.resolveExpansions(GameId(10)).map(_.map(_.id)) shouldBe Right(List(GameId(20), GameId(21)))
+      fetched.head shouldBe List(GameId(10))
+      gameCache.loadBatch(List(GameId(10))).head.expansionIds shouldBe base.expansionIds
+
+    "return nothing for a game with no expansions" in:
+      gameCache.save(testGame(1, "Solo").copy(expansionIds = Some(Nil)), Instant.now())
+      val service = GameService(byIdClient()(), TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now())
+
+      service.resolveExpansions(GameId(1)) shouldBe Right(Nil)
+
+    "fail with NotFound for an unknown game" in:
+      val service = GameService(byIdClient()(), TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now())
+
+      service.resolveExpansions(GameId(404)) shouldBe a[Left[?, ?]]
+      service.resolveExpansions(GameId(404)).left.toOption.get shouldBe a[Fail.NotFound]
+
   "resolveGameIds (vectorize paths)" should:
     "vectorize a mature game with enough ratings" in:
       val matureGame = testGame(1, "Old Classic").copy(yearPublished = Some(2010), usersRated = Some(1000))

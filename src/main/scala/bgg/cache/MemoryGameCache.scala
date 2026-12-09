@@ -11,6 +11,9 @@ class MemoryGameCache extends GameCache:
   def save(game: GameData, now: Instant): Unit =
     store.putIfAbsent(game.id.value, (game, now)): Unit
 
+  def replace(game: GameData, now: Instant): Unit =
+    store.put(game.id.value, (game, now)): Unit
+
   def load(id: GameId): Option[GameData] =
     val now = Instant.now()
     store.get(id.value).collect {

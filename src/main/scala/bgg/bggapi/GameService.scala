@@ -30,6 +30,28 @@ class GameService(
         (cached ++ fetched).sortBy(_.name)
       }
 
+  // Every expansion BGG lists for a base game, sorted by name. A base game cached before its
+  // expansion list was recorded is refetched from BGG (and re-cached) to learn it.
+  def resolveExpansions(id: GameId): Either[Fail, List[GameData]] =
+    resolveWithExpansionIds(id).flatMap { game =>
+      game.expansionIds match
+        case Some(ids) if ids.nonEmpty => resolveGameIds(ids.distinct)
+        case _                         => Right(Nil)
+    }
+
+  private def resolveWithExpansionIds(id: GameId): Either[Fail, GameData] =
+    gameCache.loadBatch(List(id)).find(_.expansionIds.isDefined) match
+      case Some(game) => Right(game)
+      case None =>
+        bggClient.fetchGamesByIds(List(id)).flatMap {
+          case game :: _ =>
+            // replace, not save: an entry cached before expansionIds existed must be upgraded
+            gameCache.replace(game, clock())
+            syncVector(game)
+            Right(game)
+          case Nil => Left(Fail.NotFound(s"Game ${id.value} not found"))
+        }
+
   private val CacheSyncParallelism = 8
   private val CollectionIdsTtlSeconds = 24L * 3600
 

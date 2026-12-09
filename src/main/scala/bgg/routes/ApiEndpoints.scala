@@ -161,6 +161,16 @@ class ApiEndpoints(
       }
     }
 
+  // GET /game/:id/expansions — every expansion BGG lists for the game, sorted by name
+  val gameExpansionsEndpoint = baseEndpoint.get
+    .in("game" / path[Int]("id") / "expansions")
+    .in(headers)
+    .out(jsonBody[List[Json]])
+    .handle { (id, hdrs) =>
+      val filters = HeaderFilters.fromHeaders(hdrs)
+      gameService.resolveExpansions(GameId(id)).map(FieldReduction(_, filters.fieldWhitelist))
+    }
+
   // GET /plays/:username
   val playsEndpoint = baseEndpoint.get
     .in("plays" / path[String]("username"))
@@ -423,6 +433,7 @@ class ApiEndpoints(
     geeklistEndpoint,
     hotEndpoint,
     gameEndpoint,
+    gameExpansionsEndpoint,
     playsEndpoint,
     searchEndpoint,
     prefetchEndpoint,

@@ -17,7 +17,11 @@ class DynamoDbGameCache(client: DynamoDbClient, tableName: String) extends GameC
 
   def evictExpired(): Unit = ()
 
-  def save(game: GameData, now: Instant): Unit =
+  def save(game: GameData, now: Instant): Unit = put(game, now, onlyIfAbsent = true)
+
+  def replace(game: GameData, now: Instant): Unit = put(game, now, onlyIfAbsent = false)
+
+  private def put(game: GameData, now: Instant, onlyIfAbsent: Boolean): Unit =
     val ttl = AdaptiveTtl.computeTtl(game.yearPublished, now)
     val item = Map(
       "id" -> AttributeValue.fromS(game.id.asString),
@@ -26,12 +30,8 @@ class DynamoDbGameCache(client: DynamoDbClient, tableName: String) extends GameC
       "ttl" -> AttributeValue.fromN((now.getEpochSecond + ttl.getSeconds).toString)
     ).asJava
 
-    val request = PutItemRequest
-      .builder()
-      .tableName(tableName)
-      .item(item)
-      .conditionExpression("attribute_not_exists(id)")
-      .build()
+    val builder = PutItemRequest.builder().tableName(tableName).item(item)
+    val request = (if onlyIfAbsent then builder.conditionExpression("attribute_not_exists(id)") else builder).build()
 
     try
       client.putItem(request)

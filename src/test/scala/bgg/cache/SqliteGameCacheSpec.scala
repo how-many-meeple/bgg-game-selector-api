@@ -42,6 +42,15 @@ class SqliteGameCacheSpec extends AnyWordSpec with Matchers with BeforeAndAfterE
     )
 
   "SqliteGameCache" should:
+    "keep the first entry on save but overwrite it on replace" in:
+      val now = Instant.now()
+      cache.save(testGame(name = "First"), now)
+      cache.save(testGame(name = "Second"), now)
+      cache.load(GameId(1)).map(_.name) shouldBe Some("First")
+
+      cache.replace(testGame(name = "Upgraded").copy(expansionIds = Some(List(GameId(9)))), now)
+      cache.load(GameId(1)).map(g => (g.name, g.expansionIds)) shouldBe Some(("Upgraded", Some(List(GameId(9)))))
+
     "return None for a game not in cache" in:
       cache.load(GameId(999)) shouldBe None
 

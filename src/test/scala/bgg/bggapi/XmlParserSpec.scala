@@ -250,6 +250,40 @@ class XmlParserSpec extends AnyWordSpec with Matchers:
 
       XmlParser.parseThings(xml).head.expands shouldBe empty
 
+    "record every expansion a base game lists" in:
+      val xml =
+        <items>
+          <item type="boardgame" id="266192">
+            <name type="primary" value="Wingspan"/>
+            <link type="boardgameexpansion" id="290837" value="Wingspan: European Expansion"/>
+            <link type="boardgameexpansion" id="300905" value="Wingspan: Oceania Expansion"/>
+            <link type="boardgamemechanic" value="Hand Management"/>
+          </item>
+        </items>
+
+      XmlParser.parseThings(xml).head.expansionIds shouldBe Some(List(GameId(290837), GameId(300905)))
+
+    "not list the base games an expansion expands as its expansions" in:
+      val xml =
+        <items>
+          <item type="boardgameexpansion" id="290837">
+            <name type="primary" value="Wingspan: European Expansion"/>
+            <link type="boardgameexpansion" id="266192" value="Wingspan" inbound="true"/>
+          </item>
+        </items>
+
+      XmlParser.parseThings(xml).head.expansionIds shouldBe Some(Nil)
+
+    "know a game without expansion links has none" in:
+      val xml =
+        <items>
+          <item type="boardgame" id="1">
+            <name type="primary" value="Solo"/>
+          </item>
+        </items>
+
+      XmlParser.parseThings(xml).head.expansionIds shouldBe Some(Nil)
+
     "use primary name and ignore alternates" in:
       val xml =
         <items>
