@@ -16,6 +16,16 @@ class MemoryPlaysCache(fresh: Boolean = false) extends PlaysCache:
     store(username) = store.getOrElse(username, Nil) ++ plays
   def maxPlayId(username: String): Option[Int] = store.get(username).flatMap(_.map(_.playId).maxOption)
   def touch(username: String): Unit = ()
+  val totals: mutable.Map[String, Int] = mutable.Map.empty
+  val gaps: mutable.Map[String, Int] = mutable.Map.empty
+  def clear(username: String): Unit =
+    store.remove(username): Unit
+    totals.remove(username): Unit
+    gaps.remove(username): Unit
+  def tally(username: String): Option[PlaysTally] =
+    totals.get(username).map(PlaysTally(_, gaps.get(username)))
+  def recordBggTotal(username: String, total: Int): Unit = totals(username) = total
+  def recordFullScanGap(username: String, gap: Int): Unit = gaps(username) = gap
 
 class MemoryRequestCache extends RequestCache:
   val store: mutable.Map[String, String] = mutable.Map.empty

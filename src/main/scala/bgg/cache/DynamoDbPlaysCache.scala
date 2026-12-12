@@ -42,21 +42,17 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
     yield bgg.domain.PlayPlayer(username, name, score, win)
   }
 
-  // Plays rarely change once logged, and a refresh only fetches the new ones (by play id), so a
-  // player's plays are kept for as long as they keep visiting: each refresh pushes every page's
-  // expiry this far out (see touch). Only players who stop visiting age out.
-  private val RetainDays = 180L
-
-  private def expiryFrom(now: Instant): Long = now.plusSeconds(RetainDays * 24 * 3600).getEpochSecond
+  // Plays rarely change once logged, and a refresh only fetches the new ones (by play id), so they
+  // are kept indefinitely: rows carry no expiry. Lost or deleted plays show up as a gap against
+  // BGG's count instead (see PlaysTally), which triggers a full scan.
   private val MetaPage = 0
 
   def save(rawUsername: String, plays: List[PlayData]): Unit =
     val username = CacheKeys.normalize(rawUsername)
     val now = clock()
-    val ttl = expiryFrom(now)
     deleteAllPages(username)
     val maxId = plays.map(_.playId).maxOption.getOrElse(0)
-    putPage(username, MetaPage, plays, now, ttl, maxId)
+    putPage(username, MetaPage, plays, now, maxId)
 
   def load(rawUsername: String): Option[List[PlayData]] =
     val username = CacheKeys.normalize(rawUsername)
@@ -110,9 +106,8 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
   def append(rawUsername: String, plays: List[PlayData]): Unit =
     val username = CacheKeys.normalize(rawUsername)
     val now = clock()
-    val ttl = expiryFrom(now)
     val nextPage = nextPageNumber(username)
-    putPage(username, nextPage, plays, now, ttl)
+    putPage(username, nextPage, plays, now)
     plays.map(_.playId).maxOption.foreach(updateMaxPlayId(username, _))
 
   def maxPlayId(rawUsername: String): Option[Int] =
@@ -135,35 +130,67 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
       .map(_.n().toInt)
       .filter(_ > 0)
 
-  // Marks the plays fresh and renews the expiry of every page, not just the meta row: a page left
-  // to expire would vanish while max_play_id still claims its plays are cached, so the incremental
-  // refresh would never fetch them again.
+  // Marks the plays fresh, and strips the expiry rows were once written with (7 days, which lost
+  // the older pages of active players while max_play_id still claimed them), so every page is kept.
   def touch(rawUsername: String): Unit =
     val username = CacheKeys.normalize(rawUsername)
-    val now = clock()
-    val ttl = expiryFrom(now)
-    updatePage(
-      username,
-      MetaPage,
-      "SET cached_at = :now, #t = :ttl",
-      Map(":now" -> AttributeValue.fromN(now.getEpochSecond.toString), ":ttl" -> AttributeValue.fromN(ttl.toString))
-    )
-    pageNumbers(username).filter(_ != MetaPage).foreach { page =>
-      // Only renews a page that still exists, so a concurrent save can't leave empty rows behind.
+    updateMeta(username, "SET cached_at = :now", Map(":now" -> AttributeValue.fromN(clock().getEpochSecond.toString)))
+    pageNumbers(username).foreach { page =>
+      // Only touches a page that still exists, so a concurrent save can't leave empty rows behind.
       updatePage(
         username,
         page,
-        "SET #t = :ttl",
-        Map(":ttl" -> AttributeValue.fromN(ttl.toString)),
+        "REMOVE #t",
+        names = Map("#t" -> "ttl"),
         condition = Some("attribute_exists(username)")
       )
     }
+
+  def clear(rawUsername: String): Unit = deleteAllPages(CacheKeys.normalize(rawUsername))
+
+  def tally(rawUsername: String): Option[PlaysTally] =
+    val username = CacheKeys.normalize(rawUsername)
+    val request = GetItemRequest
+      .builder()
+      .tableName(tableName)
+      .key(metaKey(username))
+      .projectionExpression("bgg_total, full_scan_gap")
+      .build()
+    tryAwsCall(client.getItem(request), s"Error getting plays tally for $username")
+      .filter(_.hasItem)
+      .flatMap { response =>
+        val item = response.item()
+        Option(item.get("bgg_total")).map { total =>
+          PlaysTally(total.n().toInt, Option(item.get("full_scan_gap")).map(_.n().toInt))
+        }
+      }
+
+  def recordBggTotal(rawUsername: String, total: Int): Unit =
+    updateMeta(
+      CacheKeys.normalize(rawUsername),
+      "SET bgg_total = :v",
+      Map(":v" -> AttributeValue.fromN(total.toString))
+    )
+
+  def recordFullScanGap(rawUsername: String, gap: Int): Unit =
+    updateMeta(
+      CacheKeys.normalize(rawUsername),
+      "SET full_scan_gap = :v",
+      Map(":v" -> AttributeValue.fromN(gap.toString))
+    )
+
+  private def metaKey(username: String): java.util.Map[String, AttributeValue] =
+    Map("username" -> AttributeValue.fromS(username), "page" -> AttributeValue.fromN(MetaPage.toString)).asJava
+
+  private def updateMeta(username: String, update: String, values: Map[String, AttributeValue]): Unit =
+    updatePage(username, MetaPage, update, values = values)
 
   private def updatePage(
       username: String,
       page: Int,
       update: String,
-      values: Map[String, AttributeValue],
+      values: Map[String, AttributeValue] = Map.empty,
+      names: Map[String, String] = Map.empty,
       condition: Option[String] = None
   ): Unit =
     val request = UpdateItemRequest
@@ -176,14 +203,15 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
         ).asJava
       )
       .updateExpression(update)
-      .expressionAttributeNames(Map("#t" -> "ttl").asJava)
-      .expressionAttributeValues(values.asJava)
+      // DynamoDB rejects empty or unused name and value maps, so only send them when used.
+      .pipe(builder => if names.isEmpty then builder else builder.expressionAttributeNames(names.asJava))
+      .pipe(builder => if values.isEmpty then builder else builder.expressionAttributeValues(values.asJava))
       .pipe(builder => condition.fold(builder)(builder.conditionExpression))
       .build()
     try client.updateItem(request): Unit
     catch
       case _: ConditionalCheckFailedException => ()
-      case e: Exception                       => logger.warn(s"Error renewing page $page for $username", e)
+      case e: Exception                       => logger.warn(s"Error updating page $page for $username", e)
 
   // The public methods normalize the username before delegating here, so these private helpers
   // receive an already-normalized key.
@@ -192,15 +220,13 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
       page: Int,
       plays: List[PlayData],
       now: Instant,
-      ttl: Long,
       maxId: Int = 0
   ): Unit =
     val baseItem = Map(
       "username" -> AttributeValue.fromS(username),
       "page" -> AttributeValue.fromN(page.toString),
       "data" -> AttributeValue.fromS(plays.asJson.noSpaces),
-      "cached_at" -> AttributeValue.fromN(now.getEpochSecond.toString),
-      "ttl" -> AttributeValue.fromN(ttl.toString)
+      "cached_at" -> AttributeValue.fromN(now.getEpochSecond.toString)
     )
     val item =
       if maxId > 0 then baseItem + ("max_play_id" -> AttributeValue.fromN(maxId.toString))

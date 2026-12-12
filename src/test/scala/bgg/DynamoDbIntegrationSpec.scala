@@ -1,6 +1,6 @@
 package bgg
 
-import bgg.cache.{DynamoDbGameCache, DynamoDbPlaysCache}
+import bgg.cache.{DynamoDbGameCache, DynamoDbPlaysCache, PlaysTally}
 import bgg.domain.*
 import bgg.prefetch.{DynamoDbPrefetchStatusStore, PrefetchStatus}
 import bgg.store.{DynamoDbVectorStore, StoredVector}
@@ -136,8 +136,8 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
   "DynamoDbPlaysCache" should:
     def play(id: Int): PlayData = PlayData(id, GameId(1), "Catan", "2025-01-01", 1, 60, Nil)
 
-    // Each page's expiry, by page number, straight from the table.
-    def expiries(username: String): Map[Int, Long] =
+    // Each page's expiry, by page number, straight from the table: None for a page kept for good.
+    def expiries(username: String): Map[Int, Option[Long]] =
       client
         .query(
           QueryRequest
@@ -149,35 +149,58 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
         )
         .items()
         .asScala
-        .map(item => item.get("page").n().toInt -> item.get("ttl").n().toLong)
+        .map(item => item.get("page").n().toInt -> Option(item.get("ttl")).map(_.n().toLong))
         .toMap
 
-    "renew every page's expiry on a refresh, not just the meta row" in:
-      val firstLoad = Instant.parse("2026-01-01T00:00:00Z")
-      val refresh = firstLoad.plusSeconds(10L * 24 * 3600)
-      var now = firstLoad
-      val cache = DynamoDbPlaysCache(client, "plays", () => now)
-      cache.append("renewer", List(play(1), play(2)))
-      cache.append("renewer", List(play(3)))
-      cache.touch("renewer")
+    "keep every page for good, stripping the expiry older rows were written with" in:
+      val cache = DynamoDbPlaysCache(client, "plays")
+      cache.append("keeper", List(play(1), play(2)))
+      // A page from before plays were kept indefinitely, with its 7-day expiry.
+      client.putItem(
+        PutItemRequest
+          .builder()
+          .tableName("plays")
+          .item(
+            java.util.Map.of(
+              "username",
+              AttributeValue.fromS("keeper"),
+              "page",
+              AttributeValue.fromN("2"),
+              "data",
+              AttributeValue.fromS("[]"),
+              "ttl",
+              AttributeValue.fromN("1767225600")
+            )
+          )
+          .build()
+      ): Unit
 
-      now = refresh
-      cache.append("renewer", List(play(4)))
-      cache.touch("renewer")
+      cache.touch("keeper")
 
-      val renewed = refresh.plusSeconds(180L * 24 * 3600).getEpochSecond
-      expiries("renewer").values.toSet shouldBe Set(renewed)
-      expiries("renewer").keySet shouldBe Set(0, 1, 2, 3)
+      expiries("keeper") shouldBe Map(0 -> None, 1 -> None, 2 -> None)
+
+    "keep BGG's count and the full-scan gap, and drop them with the plays" in:
+      val cache = DynamoDbPlaysCache(client, "plays")
+      cache.append("counter", List(play(5)))
+      cache.recordBggTotal("counter", 3)
+      cache.recordFullScanGap("counter", 2)
+
+      cache.tally("counter") shouldBe Some(PlaysTally(3, Some(2)))
+
+      cache.clear("counter")
+
+      cache.tally("counter") shouldBe None
+      cache.load("counter") shouldBe None
 
     "keep older pages loadable alongside new plays" in:
       val cache = DynamoDbPlaysCache(client, "plays")
-      cache.append("keeper", List(play(10), play(11)))
-      cache.touch("keeper")
-      cache.append("keeper", List(play(12)))
-      cache.touch("keeper")
+      cache.append("loader", List(play(10), play(11)))
+      cache.touch("loader")
+      cache.append("loader", List(play(12)))
+      cache.touch("loader")
 
-      cache.load("keeper").map(_.map(_.playId)) shouldBe Some(List(12, 11, 10))
-      cache.maxPlayId("keeper") shouldBe Some(12)
+      cache.load("loader").map(_.map(_.playId)) shouldBe Some(List(12, 11, 10))
+      cache.maxPlayId("loader") shouldBe Some(12)
 
   "DynamoDbVectorStore" should:
     "save and load a vector" in:

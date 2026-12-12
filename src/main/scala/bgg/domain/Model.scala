@@ -209,6 +209,9 @@ case class PlayPlayer(
     win: Boolean
 )
 
+// One page of a player's plays, with BGG's count of all their plays when it gives one.
+case class PlaysPage(plays: List[PlayData], total: Option[Int])
+
 case class PlayData(
     playId: Int,
     gameId: GameId,

@@ -1,7 +1,7 @@
 package bgg.bggapi
 
 import bgg.config.BggConfig
-import bgg.domain.{CollectionItem, Fail, GameData, GameId, PlayData}
+import bgg.domain.{CollectionItem, Fail, GameData, GameId, PlayData, PlaysPage}
 import com.typesafe.scalalogging.StrictLogging
 import sttp.client4.*
 import sttp.model.StatusCode
@@ -120,5 +120,8 @@ class BggXmlClient(config: BggConfig, backend: SyncBackend) extends BggClient wi
         }
 
   def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] =
+    fetchPlaysPage(username, page).map(_.plays)
+
+  override def fetchPlaysPage(username: String, page: Int): Either[Fail, PlaysPage] =
     getWithRetry(s"$ApiV2Base/plays", Map("username" -> username, "page" -> page.toString))
-      .map(XmlParser.parsePlays)
+      .map(XmlParser.parsePlaysPage)

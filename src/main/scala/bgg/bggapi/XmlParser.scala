@@ -1,6 +1,6 @@
 package bgg.bggapi
 
-import bgg.domain.{GameData, GameId, PlayData, PlayPlayer, PlayerSuggestion}
+import bgg.domain.{GameData, GameId, PlayData, PlayPlayer, PlayerSuggestion, PlaysPage}
 
 import scala.xml.{Node, NodeSeq}
 
@@ -82,6 +82,9 @@ private[bggapi] object XmlParser:
         }
       }
     }
+
+  def parsePlaysPage(xml: scala.xml.Elem): PlaysPage =
+    PlaysPage(parsePlays(xml), (xml \ "@total").headOption.flatMap(_.text.toIntOption))
 
   def parsePlays(xml: scala.xml.Elem): List[PlayData] =
     (xml \ "play").toList.flatMap(parsePlay)
