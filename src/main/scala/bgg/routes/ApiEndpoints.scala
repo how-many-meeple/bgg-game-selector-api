@@ -1,12 +1,12 @@
 package bgg.routes
 
 import bgg.analytics.CollectionAnalytics
-import bgg.bggapi.GameService
+import bgg.bggapi.{GameService, OnCacheMiss}
 import bgg.cache.{CacheKeys, GameCache}
 import bgg.config.AppConfig
 import bgg.domain.{CollectionResult, Fail, GameData, GameFilters, GameId, SourceType}
 import bgg.filter.GameFilter
-import bgg.prefetch.{PrefetchStatus, PrefetchStatusStore}
+import bgg.prefetch.{PrefetchRecord, PrefetchStatus, PrefetchStatusStore}
 import bgg.recommendation.{RecommendationEngine, RecommendedGame}
 import bgg.store.VectorStore
 import bgg.vector.{VectorDimensions, VectorMath, MechanicVocabulary, CategoryVocabulary}
@@ -74,12 +74,9 @@ class ApiEndpoints(
     .in(headers)
     .out(jsonBody[List[Json]])
     .handle { (id, hdrs) =>
-      checkPrefetchBlock(SourceType.Collection, id)
-        .map(Left(_))
-        .getOrElse {
-          val filters = HeaderFilters.fromHeaders(hdrs)
-          gameService.resolveCollection(id).map(result => collectionJson(result, filters))
-        }
+      val filters = HeaderFilters.fromHeaders(hdrs)
+      resolveBlockable(SourceType.Collection, id)(gameService.resolveCollection(id, _))
+        .map(result => collectionJson(result, filters))
     }
 
   // Expansion counts are taken over the whole collection, before filtering, so a game still
@@ -102,11 +99,8 @@ class ApiEndpoints(
     .in("collection" / path[String]("id") / "analytics")
     .out(jsonBody[Json])
     .handle { id =>
-      checkPrefetchBlock(SourceType.Collection, id)
-        .map(Left(_))
-        .getOrElse {
-          gameService.resolveCollection(id).map(result => CollectionAnalytics.analyse(result).asJson)
-        }
+      resolveBlockable(SourceType.Collection, id)(gameService.resolveCollection(id, _))
+        .map(result => CollectionAnalytics.analyse(result).asJson)
     }
 
   // GET /geeklist/:id
@@ -115,21 +109,17 @@ class ApiEndpoints(
   private def gameListEndpoint(
       segment: String,
       sourceType: SourceType,
-      resolve: String => Either[Fail, List[GameData]]
+      resolve: (String, OnCacheMiss) => Either[Fail, List[GameData]]
   ) =
     baseEndpoint.get
       .in(segment / path[String]("id"))
       .in(headers)
       .out(jsonBody[List[Json]])
       .handle { (id, hdrs) =>
-        checkPrefetchBlock(sourceType, id)
-          .map(Left(_))
-          .getOrElse {
-            val filters = HeaderFilters.fromHeaders(hdrs)
-            resolve(id).map { games =>
-              FieldReduction(GameFilter(games, filters), filters.fieldWhitelist)
-            }
-          }
+        val filters = HeaderFilters.fromHeaders(hdrs)
+        resolveBlockable(sourceType, id)(resolve(id, _)).map { games =>
+          FieldReduction(GameFilter(games, filters), filters.fieldWhitelist)
+        }
       }
 
   // GET /hot
@@ -178,7 +168,10 @@ class ApiEndpoints(
     .out(jsonBody[Json])
     .handle { (username, hdrs) =>
       val includeMeta = hdrs.exists(_.name.equalsIgnoreCase("Bgg-Plays-Meta"))
-      gameService.resolvePlays(username).map { plays =>
+      // Not blocked while a prefetch runs: plays cached so far are served, flagged incomplete
+      // in the meta, and only a user with none cached yet gets the 202.
+      val record = prefetchStore.get(SourceType.Plays, username)
+      resolveSource(SourceType.Plays, username, record)(gameService.resolvePlays(username, _)).map { plays =>
         val groupedPlays = plays.groupBy(_.gameId).toList.map { (gameId, gamePlays) =>
           val totalPlays = gamePlays.map(_.quantity).sum
           val playsArray = Json.fromValues(gamePlays.map { p =>
@@ -206,14 +199,14 @@ class ApiEndpoints(
         if includeMeta then
           Json.obj(
             "plays" -> Json.fromValues(groupedPlays),
-            "meta" -> playsMetadata(username)
+            "meta" -> playsMetadata(record)
           )
         else Json.fromValues(groupedPlays)
       }
     }
 
-  private def playsMetadata(username: String): Json =
-    prefetchStore.get(SourceType.Plays, username) match
+  private def playsMetadata(record: Option[PrefetchRecord]): Json =
+    record match
       case Some(record) if record.status == PrefetchStatus.Processing =>
         val pagesFetched = record.reason.stripPrefix("page:").toIntOption.getOrElse(0)
         Json.obj(
@@ -249,8 +242,7 @@ class ApiEndpoints(
             val status = prefetchStore.get(sourceType, sourceId).map(_.status.dbKey).getOrElse("pending")
             Right((StatusCode.Ok, PrefetchResponse(status, "Already queued or recently completed")))
           else
-            prefetchTrigger.trigger(sourceType, sourceId)
-            prefetchStore.set(sourceType, sourceId, PrefetchStatus.Pending)
+            queuePrefetch(sourceType, sourceId)
             Right((StatusCode.Accepted, PrefetchResponse("pending", "Queued for prefetch")))
     }
 
@@ -414,17 +406,55 @@ class ApiEndpoints(
   // Returns Some(result) if the request should be blocked, None to continue normally.
   // Some(fail) short-circuits the request; None means serve. Callers wrap in Left themselves.
   private def checkPrefetchBlock(sourceType: SourceType, sourceId: String): Option[Fail] =
-    prefetchStore.get(sourceType, sourceId) match
-      case None => None
-      case Some(record) =>
-        record.status match
-          case PrefetchStatus.Pending | PrefetchStatus.Processing =>
-            Some(Fail.PrefetchInProgress(record.status.dbKey))
-          case PrefetchStatus.NotFound =>
-            Some(Fail.BggUserNotFound(sourceId))
-          case PrefetchStatus.Failed =>
-            Some(Fail.BggRateLimited(record.reason.ifEmpty(s"Previous attempt to load '$sourceId' failed")))
-          case PrefetchStatus.Completed => None
+    prefetchStore.get(sourceType, sourceId).flatMap(prefetchBlock(sourceId, _))
+
+  private def prefetchBlock(sourceId: String, record: PrefetchRecord): Option[Fail] =
+    record.status match
+      case PrefetchStatus.Pending | PrefetchStatus.Processing =>
+        Some(Fail.PrefetchInProgress(record.status.dbKey))
+      case PrefetchStatus.NotFound =>
+        Some(Fail.BggUserNotFound(sourceId))
+      case PrefetchStatus.Failed =>
+        Some(Fail.BggRateLimited(record.reason.ifEmpty(s"Previous attempt to load '$sourceId' failed")))
+      case PrefetchStatus.Completed => None
+
+  // A source blocked while its prefetch runs or after it failed (see prefetchBlock), else
+  // resolved as resolveSource does.
+  private def resolveBlockable[A](sourceType: SourceType, sourceId: String)(
+      resolve: OnCacheMiss => Either[Fail, A]
+  ): Either[Fail, A] =
+    val record = prefetchStore.get(sourceType, sourceId)
+    record.flatMap(prefetchBlock(sourceId, _)) match
+      case Some(fail) => Left(fail)
+      case None       => resolveSource(sourceType, sourceId, record)(resolve)
+
+  // Data not yet cached is never loaded inline where a background prefetch can load it (a big
+  // history takes minutes; API Gateway gives a request 29s): its prefetch is queued instead and
+  // the request answers 202, for the client to retry. After a completed prefetch, whatever is
+  // still missing is fetched inline: it is small (a few evicted games), or legitimately absent
+  // (a user with no plays caches nothing), where deferring again would answer 202 forever.
+  // NotCached never leaves here: unhandled, it would be a 500, not a silent endless retry.
+  private def resolveSource[A](sourceType: SourceType, sourceId: String, record: Option[PrefetchRecord])(
+      resolve: OnCacheMiss => Either[Fail, A]
+  ): Either[Fail, A] =
+    val onMiss =
+      if record.exists(_.status == PrefetchStatus.Completed) then OnCacheMiss.FetchLive
+      else prefetchTrigger.onCacheMiss
+    resolve(onMiss) match
+      case Left(Fail.NotCached(what)) =>
+        logger.info(s"$what not cached; loading it in the background")
+        Left(record.flatMap(prefetchBlock(sourceId, _)).getOrElse {
+          queuePrefetch(sourceType, sourceId)
+          Fail.PrefetchInProgress(PrefetchStatus.Pending.dbKey)
+        })
+      case result => result
+
+  // Starts a background prefetch of the source unless one is already under way.
+  private def queuePrefetch(sourceType: SourceType, sourceId: String): Unit =
+    val id = CacheKeys.normalize(sourceId)
+    if prefetchStore.isQueueable(sourceType, id) then
+      prefetchTrigger.trigger(sourceType, id)
+      prefetchStore.set(sourceType, id, PrefetchStatus.Pending)
 
   val all: List[sttp.tapir.server.ServerEndpoint[Any, sttp.shared.Identity]] = List(
     healthEndpoint,

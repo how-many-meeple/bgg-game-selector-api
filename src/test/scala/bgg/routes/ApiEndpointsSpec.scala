@@ -1,8 +1,8 @@
 package bgg.routes
 
 import bgg.TestFixtures.{stubClient, testConfig, testGame}
-import bgg.bggapi.{BggClient, GameService}
-import bgg.cache.{MemoryGameCache, TestCacheProvider}
+import bgg.bggapi.{BggClient, GameService, OnCacheMiss}
+import bgg.cache.{CacheKeys, MemoryGameCache, MemoryPlaysCache, MemoryRequestCache, TestCacheProvider}
 import bgg.domain.*
 import bgg.prefetch.{PrefetchStatus, SqlitePrefetchStatusStore}
 import bgg.store.{SqliteVectorStore, StoredVector}
@@ -23,6 +23,7 @@ import java.util.Base64
 
 import java.nio.file.{Files, Paths}
 import java.time.Instant
+import scala.collection.mutable
 
 class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
 
@@ -53,6 +54,97 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
     TapirStubInterpreter(BackendStub(IdentityMonad))
       .whenServerEndpointsRunLogic(endpoints.all)
       .backend()
+
+  // Stands in for the Step Functions pipeline: records what it was asked to prefetch.
+  private class BackgroundTrigger extends PrefetchTrigger:
+    val triggered: mutable.ListBuffer[(SourceType, String)] = mutable.ListBuffer.empty
+    def trigger(sourceType: SourceType, sourceId: String): Unit = triggered += ((sourceType, sourceId))
+    val onCacheMiss: OnCacheMiss = OnCacheMiss.Defer
+
+  private def backgroundBackend(
+      bggClient: BggClient,
+      trigger: PrefetchTrigger,
+      requestCache: MemoryRequestCache = MemoryRequestCache(),
+      playsCache: MemoryPlaysCache = MemoryPlaysCache()
+  ): Backend[Identity] =
+    val caches = TestCacheProvider(gameCache, vectorStore, requestCache, playsCache)
+    val gameService = GameService(bggClient, caches, 50, () => Instant.now())
+    makeBackend(ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, trigger, testConfig))
+
+  private def get(backend: Backend[Identity], path: String*): Identity[Response[String]] =
+    basicRequest
+      .get(uri"http://test/$path")
+      .header("Bgg-Plays-Meta", "true") // ignored by all but /plays
+      .response(asStringAlways)
+      .send(backend)
+
+  private val play = PlayData(1, GameId(1), "Catan", "2026-03-01", 1, 60, Nil)
+
+  "With a background prefetch pipeline" should:
+    "queue an uncached collection and answer 202 without loading it" in:
+      val trigger = BackgroundTrigger()
+      val client =
+        stubClient(collectionResult = Right(List(GameId(1))), gamesResult = Right(List(testGame(1, "Catan"))))
+      val backend = backgroundBackend(client, trigger)
+
+      get(backend, "collection", "testuser").code shouldBe StatusCode.Accepted
+      trigger.triggered.toList shouldBe List((SourceType.Collection, "testuser"))
+      prefetchStore.get(SourceType.Collection, "testuser").map(_.status) shouldBe Some(PrefetchStatus.Pending)
+
+    "not queue a collection again while it loads" in:
+      val trigger = BackgroundTrigger()
+      val backend = backgroundBackend(stubClient(), trigger)
+
+      get(backend, "collection", "testuser").code shouldBe StatusCode.Accepted
+      get(backend, "collection", "testuser").code shouldBe StatusCode.Accepted
+      trigger.triggered should have size 1
+
+    "serve a cached collection" in:
+      val requestCache = MemoryRequestCache()
+      requestCache.save(CacheKeys.collectionIds("testuser"), List(1), 60, Instant.now())
+      gameCache.save(testGame(1, "Catan"), Instant.now())
+      val trigger = BackgroundTrigger()
+      val backend = backgroundBackend(stubClient(), trigger, requestCache)
+
+      get(backend, "collection", "testuser").code shouldBe StatusCode.Ok
+      trigger.triggered shouldBe empty
+
+    "fetch the games still missing inline after a completed prefetch" in:
+      val requestCache = MemoryRequestCache()
+      requestCache.save(CacheKeys.collectionIds("testuser"), (1 to 41).toList, 60, Instant.now())
+      prefetchStore.set(SourceType.Collection, "testuser", PrefetchStatus.Completed)
+      val games = (1 to 41).toList.map(id => testGame(id, s"Game $id"))
+      val trigger = BackgroundTrigger()
+      val backend = backgroundBackend(stubClient(gamesResult = Right(games)), trigger, requestCache)
+
+      val response = get(backend, "collection", "testuser")
+      response.code shouldBe StatusCode.Ok
+      parseJson(response.body).toOption.flatMap(_.asArray).map(_.size) shouldBe Some(41)
+
+    "queue an uncached geeklist and answer 202 without loading it" in:
+      val trigger = BackgroundTrigger()
+      val backend = backgroundBackend(stubClient(geeklistResult = Right(List(GameId(1)))), trigger)
+
+      get(backend, "geeklist", "99999").code shouldBe StatusCode.Accepted
+      trigger.triggered.toList shouldBe List((SourceType.GeeKList, "99999"))
+
+    "queue uncached plays and answer 202 without loading them" in:
+      val trigger = BackgroundTrigger()
+      val backend = backgroundBackend(stubClient(playsResult = Right(List(play))), trigger)
+
+      get(backend, "plays", "testuser").code shouldBe StatusCode.Accepted
+      trigger.triggered.toList shouldBe List((SourceType.Plays, "testuser"))
+
+    "serve the plays cached so far while their prefetch runs" in:
+      val playsCache = MemoryPlaysCache()
+      playsCache.save("testuser", List(play))
+      prefetchStore.set(SourceType.Plays, "testuser", PrefetchStatus.Processing)
+      val backend = backgroundBackend(stubClient(), BackgroundTrigger(), playsCache = playsCache)
+
+      val response = get(backend, "plays", "testuser")
+      response.code shouldBe StatusCode.Ok
+      parseJson(response.body).toOption.flatMap(_.hcursor.downField("meta").get[Boolean]("complete").toOption) shouldBe
+        Some(false)
 
   "GET /health" should:
     "return 200 with status ok" in:

@@ -14,3 +14,5 @@ object Fail:
   case class BggUserNotFound(user: String) extends Fail
   case class BggListNotFound(id: String) extends Fail
   case class PrefetchInProgress(status: String) extends Fail
+  // The data isn't cached and the caller asked not to load it inline (see OnCacheMiss.Defer)
+  case class NotCached(what: String) extends Fail
