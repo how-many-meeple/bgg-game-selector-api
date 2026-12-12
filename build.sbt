@@ -56,8 +56,8 @@ lazy val root = (project in file("."))
       "org.scalatest"               %% "scalatest"                % "3.2.18"  % Test,
       "org.scalamock"               %% "scalamock"                % "6.0.0"   % Test,
       "com.softwaremill.sttp.tapir" %% "tapir-sttp-stub4-server" % "1.13.21" % Test,
-      "org.testcontainers"           % "testcontainers"           % "1.20.4"  % Test,
-      "org.testcontainers"           % "localstack"               % "1.20.4"  % Test,
+      "org.testcontainers"           % "testcontainers"           % "1.21.4"  % Test,
+      "org.testcontainers"           % "localstack"               % "1.21.4"  % Test,
     ),
 
     // Fat jar for Lambda deployment — NativeBootstrap speaks Lambda Runtime API directly

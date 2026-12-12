@@ -61,8 +61,8 @@ class DynamoDbVectorStore(
 
   def loadAll(): List[StoredVector] = loadAllRows(applyProjection = true)
 
-  /** One-off migration: reload every vector and re-save it so legacy JSON rows become Binary.
-    * Idempotent — re-saving an already-binary row is a no-op change. Returns rows rewritten.
+  /** One-off migration: reload every vector and re-save it so legacy JSON rows become Binary. Idempotent — re-saving an
+    * already-binary row is a no-op change. Returns rows rewritten.
     */
   def rewriteAll(): Int =
     val all = loadAllRows(applyProjection = false)
@@ -70,10 +70,9 @@ class DynamoDbVectorStore(
     logger.info(s"Rewrote ${all.size} vectors to binary encoding")
     all.size
 
-  /** Full-table scan with optional projection. When applyProjection is true, projects only the
-    * fields needed for scoring (game_id, name, vector) to reduce Scan bytes billed. When false,
-    * all attributes (including updated_at) are returned; rewriteAll uses this to preserve
-    * updated_at when backfilling rows.
+  /** Full-table scan with optional projection. When applyProjection is true, projects only the fields needed for
+    * scoring (game_id, name, vector) to reduce Scan bytes billed. When false, all attributes (including updated_at) are
+    * returned; rewriteAll uses this to preserve updated_at when backfilling rows.
     */
   private def loadAllRows(applyProjection: Boolean): List[StoredVector] =
     val kind = if applyProjection then "projected" else "unprojected"
@@ -107,18 +106,18 @@ class DynamoDbVectorStore(
       exclusiveStartKey: Option[java.util.Map[String, AttributeValue]],
       acc: List[java.util.Map[String, AttributeValue]]
   ): List[java.util.Map[String, AttributeValue]] =
-    val reqBuilder = ScanRequest.builder().tableName(tableName)
+    val base = ScanRequest.builder().tableName(tableName)
     // Project only what scoring needs; Scan bills by bytes read. `name` is reserved, alias via #n.
-    if applyProjection then
-      reqBuilder
-        .projectionExpression("game_id, #n, vector")
-        .expressionAttributeNames(Map("#n" -> "name").asJava)
-    exclusiveStartKey.foreach(k => reqBuilder.exclusiveStartKey(k))
-    val response = client.scan(reqBuilder.build())
+    val projected =
+      if applyProjection then
+        base
+          .projectionExpression("game_id, #n, vector")
+          .expressionAttributeNames(Map("#n" -> "name").asJava)
+      else base
+    val response = client.scan(exclusiveStartKey.fold(projected)(projected.exclusiveStartKey).build())
     val page = response.items().asScala.toList
     val updated = page.reverse ::: acc
-    if response.hasLastEvaluatedKey then
-      scanRawItems(applyProjection, Some(response.lastEvaluatedKey()), updated)
+    if response.hasLastEvaluatedKey then scanRawItems(applyProjection, Some(response.lastEvaluatedKey()), updated)
     else updated.reverse
 
   private def decodeItems(items: List[java.util.Map[String, AttributeValue]]): List[StoredVector] =
