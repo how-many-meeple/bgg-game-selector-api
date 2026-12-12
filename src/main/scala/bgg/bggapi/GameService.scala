@@ -21,14 +21,26 @@ class GameService(
   private val requestCache = caches.requestCache
   private val playsCache = caches.playsCache
 
-  def resolveGameIds(ids: List[GameId]): Either[Fail, List[GameData]] =
+  // With Defer, a few missing games are still fetched inline: only more than one request's
+  // worth is left to the background.
+  def resolveGameIds(ids: List[GameId], onMiss: OnCacheMiss = OnCacheMiss.FetchLive): Either[Fail, List[GameData]] =
     val (cached, missing) = partitionCached(ids)
     if missing.isEmpty then Right(cached.sortBy(_.name))
     else
-      bggClient.fetchGamesByIds(missing).map { fetched =>
-        cacheAndSyncAll(fetched)
-        (cached ++ fetched).sortBy(_.name)
-      }
+      val missRule = if missing.sizeIs > MaxInlineGameFetch then onMiss else OnCacheMiss.FetchLive
+      orDefer(missRule, s"${missing.size} games"):
+        bggClient.fetchGamesByIds(missing).map { fetched =>
+          cacheAndSyncAll(fetched)
+          (cached ++ fetched).sortBy(_.name)
+        }
+
+  // Two BGG thing batches: comfortably inside one request.
+  private val MaxInlineGameFetch = 40
+
+  private def orDefer[A](onMiss: OnCacheMiss, what: => String)(fetch: => Either[Fail, A]): Either[Fail, A] =
+    onMiss match
+      case OnCacheMiss.FetchLive => fetch
+      case OnCacheMiss.Defer     => Left(Fail.NotCached(what))
 
   // Every expansion BGG lists for a base game, sorted by name. A base game cached before its
   // expansion list was recorded is refetched from BGG (and re-cached) to learn it.
@@ -57,21 +69,25 @@ class GameService(
 
   // Per-user collection metadata (lastModified date) is kept separate from the globally-shared
   // GameData cache so one user's dates never leak into another's collection or /hot.
-  def resolveCollection(username: String): Either[Fail, CollectionResult] =
+  def resolveCollection(
+      username: String,
+      onMiss: OnCacheMiss = OnCacheMiss.FetchLive
+  ): Either[Fail, CollectionResult] =
     val idsKey = CacheKeys.collectionIds(username)
     val datesKey = CacheKeys.collectionDates(username)
     requestCache.load[List[Int]](idsKey) match
       case Some(ids) =>
         logger.debug(s"Collection IDs for $username served from request cache (${ids.size} ids)")
         val lastModified = loadCachedDates(datesKey)
-        resolveGameIds(ids.map(GameId(_))).map(games => CollectionResult(games, lastModified))
+        resolveGameIds(ids.map(GameId(_)), onMiss).map(games => CollectionResult(games, lastModified))
       case None =>
-        bggClient.fetchCollection(username).flatMap { items =>
-          requestCache.save(idsKey, items.map(_.id.value), CollectionIdsTtlSeconds, clock())
-          requestCache.save(datesKey, CollectionItem.datesByIdString(items), CollectionIdsTtlSeconds, clock())
-          val lastModified = CollectionItem.datesByGameId(items)
-          resolveGameIds(items.map(_.id)).map(games => CollectionResult(games, lastModified))
-        }
+        orDefer(onMiss, s"collection $username"):
+          bggClient.fetchCollection(username).flatMap { items =>
+            requestCache.save(idsKey, items.map(_.id.value), CollectionIdsTtlSeconds, clock())
+            requestCache.save(datesKey, CollectionItem.datesByIdString(items), CollectionIdsTtlSeconds, clock())
+            val lastModified = CollectionItem.datesByGameId(items)
+            resolveGameIds(items.map(_.id)).map(games => CollectionResult(games, lastModified))
+          }
 
   private def loadCachedDates(key: String): Map[GameId, String] =
     requestCache
@@ -79,17 +95,18 @@ class GameService(
       .getOrElse(Map.empty)
       .flatMap((idString, date) => idString.toIntOption.map(id => GameId(id) -> date))
 
-  def resolveGeeklist(listId: String): Either[Fail, List[GameData]] =
+  def resolveGeeklist(listId: String, onMiss: OnCacheMiss = OnCacheMiss.FetchLive): Either[Fail, List[GameData]] =
     val cacheKey = CacheKeys.geeklistIds(listId)
     requestCache.load[List[Int]](cacheKey) match
       case Some(ids) =>
         logger.debug(s"Geeklist IDs for $listId served from request cache (${ids.size} ids)")
-        resolveGameIds(ids.map(GameId(_)))
+        resolveGameIds(ids.map(GameId(_)), onMiss)
       case None =>
-        bggClient.fetchGeeklist(listId).flatMap { ids =>
-          requestCache.save(cacheKey, ids.map(_.value), CollectionIdsTtlSeconds, clock())
-          resolveGameIds(ids)
-        }
+        orDefer(onMiss, s"geeklist $listId"):
+          bggClient.fetchGeeklist(listId).flatMap { ids =>
+            requestCache.save(cacheKey, ids.map(_.value), CollectionIdsTtlSeconds, clock())
+            resolveGameIds(ids)
+          }
 
   private val HotListCacheKey = "hot:trending"
   private val HotListTtlSeconds = 7L * 24 * 3600
@@ -100,7 +117,7 @@ class GameService(
         logger.debug(s"Hot list served from request cache (${games.size} games)")
         Right(games)
       case None =>
-        bggClient.fetchHotGames().flatMap(resolveGameIds).map { games =>
+        bggClient.fetchHotGames().flatMap(resolveGameIds(_)).map { games =>
           requestCache.save(HotListCacheKey, games, HotListTtlSeconds, clock())
           logger.info(s"Fetched and cached hot list with ${games.size} games")
           games
@@ -109,16 +126,17 @@ class GameService(
   def search(query: String): Either[Fail, List[GameData]] =
     bggClient.searchGames(query)
 
-  def resolvePlays(username: String): Either[Fail, List[PlayData]] =
+  def resolvePlays(username: String, onMiss: OnCacheMiss = OnCacheMiss.FetchLive): Either[Fail, List[PlayData]] =
     playsCache.load(username) match
       case Some(plays) =>
         logger.debug(s"Plays for $username served from cache (${plays.size} plays)")
         Right(plays)
       case None =>
-        fetchAllPlays(username).map { plays =>
-          playsCache.save(username, plays)
-          plays
-        }
+        orDefer(onMiss, s"plays $username"):
+          fetchAllPlays(username).map { plays =>
+            playsCache.save(username, plays)
+            plays
+          }
 
   private val PlaysCacheTtlSeconds = 24L * 3600
 

@@ -1,7 +1,7 @@
 package bgg.bggapi
 
 import bgg.TestFixtures.testGame
-import bgg.cache.{MemoryGameCache, PlaysCache, RequestCache, TestCacheProvider}
+import bgg.cache.{CacheKeys, MemoryGameCache, MemoryPlaysCache, MemoryRequestCache, TestCacheProvider}
 import bgg.domain.*
 import bgg.store.SqliteVectorStore
 import org.scalatest.BeforeAndAfterEach
@@ -26,23 +26,6 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
   override def afterEach(): Unit =
     vectorStore.close()
     Files.deleteIfExists(Paths.get(vectorDb)): Unit
-
-  private class MemoryPlaysCache(fresh: Boolean = false) extends PlaysCache:
-    val store: mutable.Map[String, List[PlayData]] = mutable.Map.empty
-    def save(username: String, plays: List[PlayData]): Unit = store(username) = plays
-    def load(username: String): Option[List[PlayData]] = store.get(username)
-    def isFresh(username: String, maxAgeSeconds: Long): Boolean = fresh && store.contains(username)
-    def append(username: String, plays: List[PlayData]): Unit =
-      store(username) = store.getOrElse(username, Nil) ++ plays
-    def maxPlayId(username: String): Option[Int] = store.get(username).flatMap(_.map(_.playId).maxOption)
-    def touch(username: String): Unit = ()
-
-  private class MemoryRequestCache extends RequestCache:
-    private val store: mutable.Map[String, String] = mutable.Map.empty
-    def load[T: io.circe.Decoder](key: String): Option[T] =
-      store.get(key).flatMap(json => io.circe.parser.decode[T](json).toOption)
-    def save[T: io.circe.Encoder](key: String, value: T, ttlSeconds: Long, now: Instant): Unit =
-      store(key) = io.circe.syntax.EncoderOps(value).asJson.noSpaces
 
   private val testPlay = PlayData(
     playId = 1,
@@ -140,6 +123,14 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
       val result = service.resolvePlays("ratelimited")
 
       result shouldBe Right(List(testPlay))
+
+    "defer, without fetching, when nothing is cached and asked to" in:
+      val playsCache = MemoryPlaysCache()
+      val caches = TestCacheProvider(gameCache, vectorStore, playsCache = playsCache)
+      val service = GameService(stubClient(playsPage1 = Right(List(testPlay))), caches, 50, () => Instant.now())
+
+      service.resolvePlays("bob", OnCacheMiss.Defer) shouldBe Left(Fail.NotCached("plays bob"))
+      playsCache.store shouldBe empty
 
   "fetchAndCachePlays" should:
     "fetch and save plays to cache when not cached" in:
@@ -283,6 +274,30 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
 
       val result = service.resolveCollection("  DaVe ").toOption.get
       result.games.map(_.id) shouldBe List(GameId(1))
+
+  "resolveCollection with OnCacheMiss.Defer" should:
+    def cachedCollection(ids: Range, client: BggClient): GameService =
+      val requestCache = MemoryRequestCache()
+      requestCache.save(CacheKeys.collectionIds("alice"), ids.toList, 60, Instant.now())
+      GameService(client, TestCacheProvider(gameCache, vectorStore, requestCache), 50, () => Instant.now())
+
+    "defer a collection that isn't cached" in:
+      val caches = TestCacheProvider(gameCache, vectorStore, requestCache = MemoryRequestCache())
+      val service = GameService(stubClient(), caches, 50, () => Instant.now())
+
+      service.resolveCollection("alice", OnCacheMiss.Defer) shouldBe Left(Fail.NotCached("collection alice"))
+
+    "fetch a few missing games inline" in:
+      val games = List(testGame(1, "Catan"), testGame(2, "Pandemic"))
+      val service = cachedCollection(1 to 2, bgg.TestFixtures.stubClient(gamesResult = Right(games)))
+
+      service.resolveCollection("alice", OnCacheMiss.Defer).map(_.games.map(_.id)) shouldBe
+        Right(List(GameId(1), GameId(2)))
+
+    "defer when more games are missing than one request should fetch" in:
+      val service = cachedCollection(1 to 41, bgg.TestFixtures.stubClient())
+
+      service.resolveCollection("alice", OnCacheMiss.Defer) shouldBe Left(Fail.NotCached("41 games"))
 
   "resolveExpansions" should:
     def byIdClient(games: GameData*)(onFetch: List[GameId] => Unit = _ => ()): BggClient = new BggClient:

@@ -1,23 +1,13 @@
 package bgg.lambda
 
 import bgg.TestFixtures.stubClient
-import bgg.cache.RequestCache
+import bgg.cache.MemoryRequestCache
 import bgg.domain.*
 import io.circe.parser.parse
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import java.time.Instant
-import scala.collection.mutable
-
 class CollectionFetchLogicSpec extends AnyWordSpec with Matchers:
-
-  private class MemoryRequestCache extends RequestCache:
-    val store: mutable.Map[String, String] = mutable.Map.empty
-    def load[T: io.circe.Decoder](key: String): Option[T] =
-      store.get(key).flatMap(json => io.circe.parser.decode[T](json).toOption)
-    def save[T: io.circe.Encoder](key: String, value: T, ttlSeconds: Long, now: Instant): Unit =
-      store(key) = io.circe.syntax.EncoderOps(value).asJson.noSpaces
 
   "CollectionFetchLogic" should:
 
