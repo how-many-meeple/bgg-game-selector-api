@@ -4,6 +4,7 @@ import bgg.bggapi.BggXmlClient
 import bgg.cache.DynamoDbCacheProvider
 import bgg.config.AppConfig
 import bgg.prefetch.DynamoDbPrefetchStatusStore
+import bgg.routes.ApiEndpoints
 import io.circe.generic.auto.*
 import io.circe.parser.{decode as jsonDecode, parse}
 import io.circe.syntax.*
@@ -36,7 +37,8 @@ object NativeBootstrap:
   private val corsHeaders = Map(
     "Access-Control-Allow-Origin" -> "*",
     "Access-Control-Allow-Methods" -> "GET, HEAD, POST, OPTIONS",
-    "Access-Control-Allow-Headers" -> "Content-Type, Bgg-Filter-Player-Count, Bgg-Filter-Using-Recommended-Players, Bgg-Filter-Min-Duration, Bgg-Filter-Max-Duration, Bgg-Filter-Complexity, Bgg-Filter-Min-Rating, Bgg-Filter-Mechanic, Bgg-Include-Expansions, Bgg-Field-Whitelist, Bgg-Plays-Meta",
+    "Access-Control-Allow-Headers" -> "Content-Type, Bgg-Filter-Player-Count, Bgg-Filter-Using-Recommended-Players, Bgg-Filter-Min-Duration, Bgg-Filter-Max-Duration, Bgg-Filter-Complexity, Bgg-Filter-Min-Rating, Bgg-Filter-Mechanic, Bgg-Include-Expansions, Bgg-Field-Whitelist, Bgg-Plays-Meta, Bgg-Accept-Partial",
+    "Access-Control-Expose-Headers" -> s"${ApiEndpoints.CompleteHeader}, ${ApiEndpoints.ProgressHeader}, Retry-After",
     "Access-Control-Max-Age" -> "86400",
     "Vary" -> "Accept-Encoding"
   )

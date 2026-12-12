@@ -299,6 +299,22 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
 
       service.resolveCollection("alice", OnCacheMiss.Defer) shouldBe Left(Fail.NotCached("41 games"))
 
+  "cachedCollection" should:
+    "have nothing before the collection's ids are cached" in:
+      val caches = TestCacheProvider(gameCache, vectorStore, requestCache = MemoryRequestCache())
+
+      GameService(stubClient(), caches, 50, () => Instant.now()).cachedCollection("alice") shouldBe None
+
+    "have the cached games, out of all the collection's" in:
+      val requestCache = MemoryRequestCache()
+      requestCache.save(CacheKeys.collectionIds("alice"), List(1, 2, 2, 3), 60, Instant.now())
+      gameCache.save(testGame(1, "Catan"), Instant.now())
+      val service =
+        GameService(stubClient(), TestCacheProvider(gameCache, vectorStore, requestCache), 50, () => Instant.now())
+
+      service.cachedCollection("alice").map((result, coverage) => (result.games.map(_.id), coverage)) shouldBe
+        Some((List(GameId(1)), Coverage.Partial(1, Some(3))))
+
   "resolveExpansions" should:
     def byIdClient(games: GameData*)(onFetch: List[GameId] => Unit = _ => ()): BggClient = new BggClient:
       private val byId = games.map(g => g.id -> g).toMap

@@ -1,7 +1,7 @@
 package bgg.bggapi
 
 import bgg.cache.{CacheKeys, CacheProvider}
-import bgg.domain.{CollectionItem, CollectionResult, Fail, GameData, GameId, PlayData}
+import bgg.domain.{CollectionItem, CollectionResult, Coverage, Fail, GameData, GameId, PlayData}
 import bgg.store.StoredVector
 import bgg.vector.VectorMath
 import com.typesafe.scalalogging.StrictLogging
@@ -88,6 +88,24 @@ class GameService(
             val lastModified = CollectionItem.datesByGameId(items)
             resolveGameIds(items.map(_.id)).map(games => CollectionResult(games, lastModified))
           }
+
+  // The part of a collection cached so far, while its prefetch fills in the rest: cached games
+  // only, no BGG calls. None until the prefetch has cached the collection's ids.
+  def cachedCollection(username: String): Option[(CollectionResult, Coverage)] =
+    cachedSoFar(CacheKeys.collectionIds(username)).map { (games, coverage) =>
+      CollectionResult(games, loadCachedDates(CacheKeys.collectionDates(username))) -> coverage
+    }
+
+  // As cachedCollection, for a geeklist.
+  def cachedGeeklist(listId: String): Option[(List[GameData], Coverage)] =
+    cachedSoFar(CacheKeys.geeklistIds(listId))
+
+  private def cachedSoFar(idsKey: String): Option[(List[GameData], Coverage)] =
+    requestCache.load[List[Int]](idsKey).map { ids =>
+      val distinct = ids.distinct
+      val games = gameCache.loadBatch(distinct.map(GameId(_))).sortBy(_.name)
+      games -> Coverage.Partial(games.size, Some(distinct.size))
+    }
 
   private def loadCachedDates(key: String): Map[GameId, String] =
     requestCache

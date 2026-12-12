@@ -76,7 +76,9 @@ object ApiHandler extends OxApp.Simple with StrictLogging:
     val serverOptions = NettySyncServerOptions.customiseInterceptors
       .corsInterceptor(
         CORSInterceptor.customOrThrow[Identity](
-          CORSConfig.default.maxAge(scala.concurrent.duration.Duration(1, "day"))
+          CORSConfig.default
+            .maxAge(scala.concurrent.duration.Duration(1, "day"))
+            .exposeHeaders(ApiEndpoints.CompleteHeader, ApiEndpoints.ProgressHeader, "Retry-After")
         )
       )
       .defaultHandlers(
