@@ -1,0 +1,106 @@
+name: Release
+
+# After CI passes on master: work out the next version from the Conventional Commit subjects
+# since the last tag, build the native Lambda at that version, then commit the bump, tag it and
+# publish a GitHub release with the Lambda zip attached.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types:
+      - completed
+    branches:
+      - master
+
+# One release at a time, so two quick merges can't race for the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          # The write token is handed only to the push and release steps, never left in
+          # .git/config where the build could read it.
+          persist-credentials: false
+
+      - name: Work out next version
+        id: version
+        run: |
+          LATEST=$(git tag --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          COMMITS=$(git log "${LATEST}..HEAD" --pretty=%s)
+          echo "Commits since $LATEST:"
+          echo "$COMMITS"
+
+          # Docs, CI, test and style changes, and version bumps, don't ship anything new.
+          RELEVANT=$(echo "$COMMITS" | grep -viE '\[skip ci\]|^chore: bump version|^(docs|ci|test|style)(\(.*\))?!?:' || true)
+          if [ -z "$RELEVANT" ]; then
+            echo "Nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # A breaking change is a `!` before the colon or a `BREAKING CHANGE` footer.
+          BREAKING=$(( $(echo "$RELEVANT" | grep -ciE '^[a-z]+(\(.*\))?!:' || true) + \
+                       $(git log "${LATEST}..HEAD" --pretty=%b | grep -c 'BREAKING CHANGE' || true) ))
+          FEATURES=$(echo "$RELEVANT" | grep -ciE '^feat(\(.*\))?:' || true)
+
+          IFS=. read -r MAJOR MINOR PATCH <<< "${LATEST#v}"
+          if [ "$BREAKING" -gt 0 ]; then
+            MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0
+          elif [ "$FEATURES" -gt 0 ]; then
+            MINOR=$((MINOR + 1)); PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          echo "Next version: ${MAJOR}.${MINOR}.${PATCH}"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "semver=${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Bump build.sbt
+        if: steps.version.outputs.release == 'true'
+        env:
+          SEMVER: ${{ steps.version.outputs.semver }}
+        run: |
+          sed -i -E "s/^(ThisBuild \/ version +:= )\"[^\"]*\"/\1\"${SEMVER}\"/" build.sbt
+          grep -q "\"${SEMVER}\"" build.sbt
+
+      # Built before anything is pushed, so a failed build leaves no tag behind.
+      - name: Build native Lambda
+        if: steps.version.outputs.release == 'true'
+        run: bash deployment/build-native.sh
+
+      - name: Commit, tag and push
+        if: steps.version.outputs.release == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: bump version to ${TAG#v} [skip ci]"
+          git tag -a "$TAG" -m "$TAG"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:master "$TAG"
+
+      - name: Publish release
+        if: steps.version.outputs.release == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG" deployment/bgg-api-native.zip \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
