@@ -4,7 +4,7 @@ import bgg.analytics.CollectionAnalytics
 import bgg.bggapi.{GameService, OnCacheMiss}
 import bgg.cache.{CacheKeys, GameCache}
 import bgg.config.AppConfig
-import bgg.domain.{CollectionResult, Fail, GameData, GameFilters, GameId, SourceType}
+import bgg.domain.{CollectionResult, Coverage, Fail, GameData, GameFilters, GameId, SourceType}
 import bgg.filter.GameFilter
 import bgg.prefetch.{PrefetchRecord, PrefetchStatus, PrefetchStatusStore}
 import bgg.recommendation.{RecommendationEngine, RecommendedGame}
@@ -14,7 +14,7 @@ import com.typesafe.scalalogging.StrictLogging
 import io.circe.derivation.{Configuration, ConfiguredCodec}
 import io.circe.syntax.*
 import io.circe.{Encoder, Json}
-import sttp.model.{Header, StatusCode}
+import sttp.model.{Header, HeaderNames, StatusCode}
 import sttp.tapir.*
 import sttp.tapir.generic.auto.*
 import sttp.tapir.json.circe.*
@@ -53,6 +53,7 @@ class ApiEndpoints(
   import ApiEndpoints.*
 
   private val headers: EndpointInput[List[Header]] = extractFromRequest(_.headers.toList)
+  private val responseHeaders: EndpointIO[List[Header]] = sttp.tapir.headers
 
   // GET /health
   val healthEndpoint = baseEndpoint.get
@@ -73,10 +74,13 @@ class ApiEndpoints(
     .in("collection" / path[String]("id"))
     .in(headers)
     .out(jsonBody[List[Json]])
+    .out(responseHeaders)
     .handle { (id, hdrs) =>
       val filters = HeaderFilters.fromHeaders(hdrs)
-      resolveBlockable(SourceType.Collection, id)(gameService.resolveCollection(id, _))
-        .map(result => collectionJson(result, filters))
+      resolveBlockable(SourceType.Collection, id, partialIfAccepted(hdrs)(gameService.cachedCollection(id)))(
+        gameService.resolveCollection(id, _)
+      )
+        .map((result, coverage) => (collectionJson(result, filters), coverageHeaders(coverage)))
     }
 
   // Expansion counts are taken over the whole collection, before filtering, so a game still
@@ -95,30 +99,35 @@ class ApiEndpoints(
     FieldReduction.filterFields(enriched, filters.fieldWhitelist)
 
   // GET /collection/:username/analytics — aggregate stats folded over the resolved collection.
+  // Never partial: stats over part of a collection would mislead, so it waits (202) for all of it.
   val collectionAnalyticsEndpoint = baseEndpoint.get
     .in("collection" / path[String]("id") / "analytics")
     .out(jsonBody[Json])
     .handle { id =>
       resolveBlockable(SourceType.Collection, id)(gameService.resolveCollection(id, _))
-        .map(result => CollectionAnalytics.analyse(result).asJson)
+        .map((result, _) => CollectionAnalytics.analyse(result).asJson)
     }
 
   // GET /geeklist/:id
-  val geeklistEndpoint = gameListEndpoint("geeklist", SourceType.GeeKList, gameService.resolveGeeklist)
+  val geeklistEndpoint =
+    gameListEndpoint("geeklist", SourceType.GeeKList, gameService.cachedGeeklist, gameService.resolveGeeklist)
 
   private def gameListEndpoint(
       segment: String,
       sourceType: SourceType,
+      cachedSoFar: String => Option[(List[GameData], Coverage)],
       resolve: (String, OnCacheMiss) => Either[Fail, List[GameData]]
   ) =
     baseEndpoint.get
       .in(segment / path[String]("id"))
       .in(headers)
       .out(jsonBody[List[Json]])
+      .out(responseHeaders)
       .handle { (id, hdrs) =>
         val filters = HeaderFilters.fromHeaders(hdrs)
-        resolveBlockable(sourceType, id)(resolve(id, _)).map { games =>
-          FieldReduction(GameFilter(games, filters), filters.fieldWhitelist)
+        resolveBlockable(sourceType, id, partialIfAccepted(hdrs)(cachedSoFar(id)))(resolve(id, _)).map {
+          (games, coverage) =>
+            (FieldReduction(GameFilter(games, filters), filters.fieldWhitelist), coverageHeaders(coverage))
         }
       }
 
@@ -166,12 +175,16 @@ class ApiEndpoints(
     .in("plays" / path[String]("username"))
     .in(headers)
     .out(jsonBody[Json])
+    .out(responseHeaders)
     .handle { (username, hdrs) =>
       val includeMeta = hdrs.exists(_.name.equalsIgnoreCase("Bgg-Plays-Meta"))
       // Not blocked while a prefetch runs: plays cached so far are served, flagged incomplete
       // in the meta, and only a user with none cached yet gets the 202.
       val record = prefetchStore.get(SourceType.Plays, username)
       resolveSource(SourceType.Plays, username, record)(gameService.resolvePlays(username, _)).map { plays =>
+        val coverage =
+          if record.exists(_.status == PrefetchStatus.Processing) then Coverage.Partial(plays.size, None)
+          else Coverage.Complete
         val groupedPlays = plays.groupBy(_.gameId).toList.map { (gameId, gamePlays) =>
           val totalPlays = gamePlays.map(_.quantity).sum
           val playsArray = Json.fromValues(gamePlays.map { p =>
@@ -196,12 +209,14 @@ class ApiEndpoints(
             "plays" -> playsArray
           )
         }
-        if includeMeta then
-          Json.obj(
-            "plays" -> Json.fromValues(groupedPlays),
-            "meta" -> playsMetadata(record)
-          )
-        else Json.fromValues(groupedPlays)
+        val body =
+          if includeMeta then
+            Json.obj(
+              "plays" -> Json.fromValues(groupedPlays),
+              "meta" -> playsMetadata(record)
+            )
+          else Json.fromValues(groupedPlays)
+        (body, coverageHeaders(coverage))
       }
     }
 
@@ -212,7 +227,7 @@ class ApiEndpoints(
         Json.obj(
           "complete" -> Json.fromBoolean(false),
           "pages_fetched" -> Json.fromInt(pagesFetched),
-          "retry_after_seconds" -> Json.fromInt(30)
+          "retry_after_seconds" -> Json.fromInt(PartialRetryAfterSeconds)
         )
       case _ =>
         Json.obj("complete" -> Json.fromBoolean(true))
@@ -418,15 +433,36 @@ class ApiEndpoints(
         Some(Fail.BggRateLimited(record.reason.ifEmpty(s"Previous attempt to load '$sourceId' failed")))
       case PrefetchStatus.Completed => None
 
-  // A source blocked while its prefetch runs or after it failed (see prefetchBlock), else
-  // resolved as resolveSource does.
-  private def resolveBlockable[A](sourceType: SourceType, sourceId: String)(
-      resolve: OnCacheMiss => Either[Fail, A]
-  ): Either[Fail, A] =
+  // A source blocked after its prefetch failed (see prefetchBlock), else resolved as
+  // resolveSource does. While it is loading in the background (a prefetch running, or one just
+  // queued), whatever cachedSoFar has is served, marked partial, rather than a 202.
+  private def resolveBlockable[A](
+      sourceType: SourceType,
+      sourceId: String,
+      cachedSoFar: => Option[(A, Coverage)] = None
+  )(resolve: OnCacheMiss => Either[Fail, A]): Either[Fail, (A, Coverage)] =
     val record = prefetchStore.get(sourceType, sourceId)
-    record.flatMap(prefetchBlock(sourceId, _)) match
-      case Some(fail) => Left(fail)
-      case None       => resolveSource(sourceType, sourceId, record)(resolve)
+    val resolved = record.flatMap(prefetchBlock(sourceId, _)).toLeft(()).flatMap { _ =>
+      resolveSource(sourceType, sourceId, record)(resolve).map(_ -> Coverage.Complete)
+    }
+    resolved match
+      case Left(loading: Fail.PrefetchInProgress) => cachedSoFar.toRight(loading)
+      case other                                  => other
+
+  // Partial collections and geeklists are opt-in: a client that doesn't ask would take a part
+  // for the whole, so it keeps getting 202 until everything is cached.
+  private def partialIfAccepted[A](hdrs: List[Header])(cachedSoFar: => Option[A]): Option[A] =
+    if hdrs.exists(_.name.equalsIgnoreCase(AcceptPartialHeader)) then cachedSoFar else None
+
+  // Partial responses say so in headers, so every endpoint's body keeps its shape. Complete
+  // ones carry none.
+  private def coverageHeaders(coverage: Coverage): List[Header] = coverage match
+    case Coverage.Complete => Nil
+    case Coverage.Partial(loaded, total) =>
+      List(
+        Header(CompleteHeader, "false"),
+        Header(HeaderNames.RetryAfter, PartialRetryAfterSeconds.toString)
+      ) ++ total.map(total => Header(ProgressHeader, s"$loaded/$total"))
 
   // Data not yet cached is never loaded inline where a background prefetch can load it (a big
   // history takes minutes; API Gateway gives a request 29s): its prefetch is queued instead and
@@ -481,6 +517,12 @@ object ApiEndpoints:
   val ImmutableCacheControl = "public, max-age=31536000, immutable"
   // 30 days: a game's BGG image can change, so the id -> image mapping isn't immutable
   val GameImageCacheControl = "public, max-age=2592000"
+  // Marking a partial response (see coverageHeaders); browsers need them in
+  // Access-Control-Expose-Headers to read them
+  val AcceptPartialHeader = "Bgg-Accept-Partial"
+  val CompleteHeader = "Bgg-Complete"
+  val ProgressHeader = "Bgg-Progress"
+  val PartialRetryAfterSeconds = 30
 
 private def encodeProxyUrl(url: String): String =
   Base64.getUrlEncoder.withoutPadding.encodeToString(url.getBytes("UTF-8"))

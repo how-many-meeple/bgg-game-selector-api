@@ -75,8 +75,19 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
     basicRequest
       .get(uri"http://test/$path")
       .header("Bgg-Plays-Meta", "true") // ignored by all but /plays
+      .header("Bgg-Accept-Partial", "true") // ignored by all but collections and geeklists
       .response(asStringAlways)
       .send(backend)
+
+  private def partlyCachedCollection(
+      cachedIds: Range,
+      cachedGames: Range,
+      trigger: PrefetchTrigger = BackgroundTrigger()
+  ): Backend[Identity] =
+    val requestCache = MemoryRequestCache()
+    requestCache.save(CacheKeys.collectionIds("testuser"), cachedIds.toList, 60, Instant.now())
+    cachedGames.foreach(id => gameCache.save(testGame(id, s"Game $id"), Instant.now()))
+    backgroundBackend(stubClient(), trigger, requestCache)
 
   private val play = PlayData(1, GameId(1), "Catan", "2026-03-01", 1, 60, Nil)
 
@@ -106,7 +117,9 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       val trigger = BackgroundTrigger()
       val backend = backgroundBackend(stubClient(), trigger, requestCache)
 
-      get(backend, "collection", "testuser").code shouldBe StatusCode.Ok
+      val response = get(backend, "collection", "testuser")
+      response.code shouldBe StatusCode.Ok
+      response.header("Bgg-Complete") shouldBe None
       trigger.triggered shouldBe empty
 
     "fetch the games still missing inline after a completed prefetch" in:
@@ -145,6 +158,56 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       response.code shouldBe StatusCode.Ok
       parseJson(response.body).toOption.flatMap(_.hcursor.downField("meta").get[Boolean]("complete").toOption) shouldBe
         Some(false)
+      response.header("Bgg-Complete") shouldBe Some("false")
+      response.header("Retry-After") shouldBe Some("30")
+      response.header("Bgg-Progress") shouldBe None // how many pages remain isn't known
+
+    "serve the games cached so far while a collection prefetch runs" in:
+      val backend = partlyCachedCollection(cachedIds = 1 to 3, cachedGames = 1 to 2)
+      prefetchStore.set(SourceType.Collection, "testuser", PrefetchStatus.Processing)
+
+      val response = get(backend, "collection", "testuser")
+      response.code shouldBe StatusCode.Ok
+      parseJson(response.body).toOption.flatMap(_.asArray).map(_.size) shouldBe Some(2)
+      response.header("Bgg-Complete") shouldBe Some("false")
+      response.header("Bgg-Progress") shouldBe Some("2/3")
+      response.header("Retry-After") shouldBe Some("30")
+
+    "serve the games cached so far when too many are missing to fetch inline" in:
+      val trigger = BackgroundTrigger()
+      val backend = partlyCachedCollection(cachedIds = 1 to 43, cachedGames = 1 to 2, trigger)
+
+      val response = get(backend, "collection", "testuser")
+      response.code shouldBe StatusCode.Ok
+      response.header("Bgg-Progress") shouldBe Some("2/43")
+      trigger.triggered.toList shouldBe List((SourceType.Collection, "testuser"))
+
+    "keep a client that doesn't accept partial results waiting" in:
+      val backend = partlyCachedCollection(cachedIds = 1 to 3, cachedGames = 1 to 2)
+      prefetchStore.set(SourceType.Collection, "testuser", PrefetchStatus.Processing)
+
+      basicRequest
+        .get(uri"http://test/collection/testuser")
+        .response(asStringAlways)
+        .send(backend)
+        .code shouldBe StatusCode.Accepted
+
+    "keep collection analytics waiting until the whole collection is cached" in:
+      val backend = partlyCachedCollection(cachedIds = 1 to 3, cachedGames = 1 to 2)
+      prefetchStore.set(SourceType.Collection, "testuser", PrefetchStatus.Processing)
+
+      get(backend, "collection", "testuser", "analytics").code shouldBe StatusCode.Accepted
+
+    "serve the games cached so far while a geeklist prefetch runs" in:
+      val requestCache = MemoryRequestCache()
+      requestCache.save(CacheKeys.geeklistIds("99999"), List(1, 2), 60, Instant.now())
+      gameCache.save(testGame(1, "Catan"), Instant.now())
+      prefetchStore.set(SourceType.GeeKList, "99999", PrefetchStatus.Processing)
+      val backend = backgroundBackend(stubClient(), BackgroundTrigger(), requestCache)
+
+      val response = get(backend, "geeklist", "99999")
+      response.code shouldBe StatusCode.Ok
+      response.header("Bgg-Progress") shouldBe Some("1/2")
 
   "GET /health" should:
     "return 200 with status ok" in:

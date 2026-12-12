@@ -35,6 +35,12 @@ object CollectionItem:
   def datesByIdString(items: List[CollectionItem]): Map[String, String] =
     items.flatMap(item => item.lastModified.map(item.id.asString -> _)).toMap
 
+// How much of a source a response holds: all of it, or what a running prefetch has cached so far.
+enum Coverage:
+  case Complete
+  // total is None where the full size isn't known yet (plays arrive a page at a time)
+  case Partial(loaded: Int, total: Option[Int])
+
 case class CollectionResult(games: List[GameData], lastModifiedByGame: Map[GameId, String]):
   // How many of this collection's expansions expand each base game. Games with none are absent.
   def ownedExpansionCounts: Map[GameId, Int] =
