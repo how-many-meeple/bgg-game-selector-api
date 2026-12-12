@@ -12,7 +12,8 @@ object VectorCodec:
     buf.array()
 
   def decode(bytes: Array[Byte]): Either[String, Vector[Double]] =
-    if bytes.length % Float32Bytes != 0 then Left(s"vector byte length ${bytes.length} is not a multiple of $Float32Bytes")
+    if bytes.length % Float32Bytes != 0 then
+      Left(s"vector byte length ${bytes.length} is not a multiple of $Float32Bytes")
     else
       val buf = ByteBuffer.wrap(bytes)
       Right(Vector.fill(bytes.length / Float32Bytes)(buf.getFloat.toDouble))

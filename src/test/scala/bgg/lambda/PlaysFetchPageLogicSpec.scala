@@ -113,6 +113,31 @@ class PlaysFetchPageLogicSpec extends AnyWordSpec with Matchers with BeforeAndAf
 
       playsCache.tally("jack") shouldBe Some(PlaysTally(3, Some(1)))
 
+    "rescan in full when an incremental refresh runs out of pages short of BGG's count" in:
+      val playsCache = TestPlaysCache()
+      playsCache.save("kim", List(play(5)))
+      playsCache.recordBggTotal("kim", 3)
+      playsCache.recordFullScanGap("kim", 0)
+      val logic = PlaysFetchPageLogic(pagesOf(Nil, total = 3), playsCache, prefetchStore)
+
+      val result = run(logic, "kim", page = 2, cachedMaxPlayId = 5)
+
+      result.hcursor.downField("done").as[Boolean].toOption.get shouldBe false
+      result.hcursor.downField("nextPage").as[Int].toOption.get shouldBe 1
+      playsCache.load("kim") shouldBe None
+
+    "finish an incremental refresh that runs out of pages when the counts add up" in:
+      val playsCache = TestPlaysCache()
+      playsCache.save("leo", List(play(5), play(4)))
+      playsCache.recordBggTotal("leo", 2)
+      playsCache.recordFullScanGap("leo", 0)
+      val logic = PlaysFetchPageLogic(pagesOf(Nil, total = 2), playsCache, prefetchStore)
+
+      val result = run(logic, "leo", page = 2, cachedMaxPlayId = 5)
+
+      result.hcursor.downField("done").as[Boolean].toOption.get shouldBe true
+      playsCache.tally("leo") shouldBe Some(PlaysTally(2, Some(0)))
+
     "throw on first page failure" in:
       val client = stubClient(playsResult = Left(Fail.BggRateLimited("rate limited")))
       val playsCache = TestPlaysCache()

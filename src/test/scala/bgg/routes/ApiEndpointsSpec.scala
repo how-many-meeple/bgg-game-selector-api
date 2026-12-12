@@ -162,6 +162,17 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       response.header("Retry-After") shouldBe Some("30")
       response.header("Bgg-Progress") shouldBe None // how many pages remain isn't known
 
+    "serve fetched plays as a bare list, unflagged, when meta isn't asked for" in:
+      val playsCache = MemoryPlaysCache()
+      playsCache.save("testuser", List(play))
+      prefetchStore.set(SourceType.Plays, "testuser", PrefetchStatus.Completed)
+      val backend = backgroundBackend(stubClient(), BackgroundTrigger(), playsCache = playsCache)
+
+      val response = basicRequest.get(uri"http://test/plays/testuser").response(asStringAlways).send(backend)
+      response.code shouldBe StatusCode.Ok
+      parseJson(response.body).toOption.flatMap(_.asArray).map(_.size) shouldBe Some(1)
+      response.header("Bgg-Complete") shouldBe None
+
     "serve the games cached so far while a collection prefetch runs" in:
       val backend = partlyCachedCollection(cachedIds = 1 to 3, cachedGames = 1 to 2)
       prefetchStore.set(SourceType.Collection, "testuser", PrefetchStatus.Processing)
