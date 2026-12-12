@@ -5,6 +5,7 @@ import bgg.domain.PlayData
 import com.typesafe.scalalogging.{Logger, StrictLogging}
 import io.circe.syntax.*
 import io.circe.{Decoder, Encoder}
+import ox.*
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.*
 
@@ -41,13 +42,18 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
     yield bgg.domain.PlayPlayer(username, name, score, win)
   }
 
-  private val TtlDays = 7L
+  // Plays rarely change once logged, and a refresh only fetches the new ones (by play id), so a
+  // player's plays are kept for as long as they keep visiting: each refresh pushes every page's
+  // expiry this far out (see touch). Only players who stop visiting age out.
+  private val RetainDays = 180L
+
+  private def expiryFrom(now: Instant): Long = now.plusSeconds(RetainDays * 24 * 3600).getEpochSecond
   private val MetaPage = 0
 
   def save(rawUsername: String, plays: List[PlayData]): Unit =
     val username = CacheKeys.normalize(rawUsername)
     val now = clock()
-    val ttl = now.plusSeconds(TtlDays * 24 * 3600).getEpochSecond
+    val ttl = expiryFrom(now)
     deleteAllPages(username)
     val maxId = plays.map(_.playId).maxOption.getOrElse(0)
     putPage(username, MetaPage, plays, now, ttl, maxId)
@@ -104,7 +110,7 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
   def append(rawUsername: String, plays: List[PlayData]): Unit =
     val username = CacheKeys.normalize(rawUsername)
     val now = clock()
-    val ttl = now.plusSeconds(TtlDays * 24 * 3600).getEpochSecond
+    val ttl = expiryFrom(now)
     val nextPage = nextPageNumber(username)
     putPage(username, nextPage, plays, now, ttl)
     plays.map(_.playId).maxOption.foreach(updateMaxPlayId(username, _))
@@ -129,30 +135,55 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
       .map(_.n().toInt)
       .filter(_ > 0)
 
+  // Marks the plays fresh and renews the expiry of every page, not just the meta row: a page left
+  // to expire would vanish while max_play_id still claims its plays are cached, so the incremental
+  // refresh would never fetch them again.
   def touch(rawUsername: String): Unit =
     val username = CacheKeys.normalize(rawUsername)
     val now = clock()
-    val ttl = now.plusSeconds(TtlDays * 24 * 3600).getEpochSecond
+    val ttl = expiryFrom(now)
+    updatePage(
+      username,
+      MetaPage,
+      "SET cached_at = :now, #t = :ttl",
+      Map(":now" -> AttributeValue.fromN(now.getEpochSecond.toString), ":ttl" -> AttributeValue.fromN(ttl.toString))
+    )
+    pageNumbers(username).filter(_ != MetaPage).foreach { page =>
+      // Only renews a page that still exists, so a concurrent save can't leave empty rows behind.
+      updatePage(
+        username,
+        page,
+        "SET #t = :ttl",
+        Map(":ttl" -> AttributeValue.fromN(ttl.toString)),
+        condition = Some("attribute_exists(username)")
+      )
+    }
+
+  private def updatePage(
+      username: String,
+      page: Int,
+      update: String,
+      values: Map[String, AttributeValue],
+      condition: Option[String] = None
+  ): Unit =
     val request = UpdateItemRequest
       .builder()
       .tableName(tableName)
       .key(
         Map(
           "username" -> AttributeValue.fromS(username),
-          "page" -> AttributeValue.fromN(MetaPage.toString)
+          "page" -> AttributeValue.fromN(page.toString)
         ).asJava
       )
-      .updateExpression("SET cached_at = :now, #t = :ttl")
+      .updateExpression(update)
       .expressionAttributeNames(Map("#t" -> "ttl").asJava)
-      .expressionAttributeValues(
-        Map(
-          ":now" -> AttributeValue.fromN(now.getEpochSecond.toString),
-          ":ttl" -> AttributeValue.fromN(ttl.toString)
-        ).asJava
-      )
+      .expressionAttributeValues(values.asJava)
+      .pipe(builder => condition.fold(builder)(builder.conditionExpression))
       .build()
     try client.updateItem(request): Unit
-    catch case e: Exception => logger.warn(s"Error touching freshness for $username", e)
+    catch
+      case _: ConditionalCheckFailedException => ()
+      case e: Exception                       => logger.warn(s"Error renewing page $page for $username", e)
 
   // The public methods normalize the username before delegating here, so these private helpers
   // receive an already-normalized key.
@@ -219,31 +250,33 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
       .map(_.items().get(0).get("page").n().toInt + 1)
       .getOrElse(1)
 
-  private def deleteAllPages(username: String): Unit =
+  private def pageNumbers(username: String): List[Int] =
     val request = QueryRequest
       .builder()
       .tableName(tableName)
       .keyConditionExpression("username = :u")
       .expressionAttributeValues(Map(":u" -> AttributeValue.fromS(username)).asJava)
-      .projectionExpression("username, #p")
+      .projectionExpression("#p")
       .expressionAttributeNames(Map("#p" -> "page").asJava)
       .build()
 
     tryAwsCall(client.query(request), s"Error listing pages for $username")
       .filter(_.hasItems)
-      .foreach { response =>
-        response.items().asScala.foreach { item =>
-          val deleteReq = DeleteItemRequest
-            .builder()
-            .tableName(tableName)
-            .key(
-              Map(
-                "username" -> item.get("username"),
-                "page" -> item.get("page")
-              ).asJava
-            )
-            .build()
-          try client.deleteItem(deleteReq)
-          catch case e: Exception => logger.warn(s"Error deleting page for $username", e)
-        }
-      }
+      .toList
+      .flatMap(_.items().asScala.map(_.get("page").n().toInt))
+
+  private def deleteAllPages(username: String): Unit =
+    pageNumbers(username).foreach { page =>
+      val deleteReq = DeleteItemRequest
+        .builder()
+        .tableName(tableName)
+        .key(
+          Map(
+            "username" -> AttributeValue.fromS(username),
+            "page" -> AttributeValue.fromN(page.toString)
+          ).asJava
+        )
+        .build()
+      try client.deleteItem(deleteReq): Unit
+      catch case e: Exception => logger.warn(s"Error deleting page for $username", e)
+    }
