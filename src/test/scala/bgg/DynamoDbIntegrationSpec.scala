@@ -1,6 +1,6 @@
 package bgg
 
-import bgg.cache.DynamoDbGameCache
+import bgg.cache.{DynamoDbGameCache, DynamoDbPlaysCache, PlaysTally}
 import bgg.domain.*
 import bgg.prefetch.{DynamoDbPrefetchStatusStore, PrefetchStatus}
 import bgg.store.{DynamoDbVectorStore, StoredVector}
@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.*
 
 import java.time.Instant
+import scala.jdk.CollectionConverters.*
 
 class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll:
 
@@ -54,6 +55,21 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
     createTable("game-cache", "id", ScalarAttributeType.S)
     createTable("vectors", "game_id", ScalarAttributeType.N)
     createTable("prefetch-status", "id", ScalarAttributeType.S)
+    client.createTable(
+      CreateTableRequest
+        .builder()
+        .tableName("plays")
+        .keySchema(
+          KeySchemaElement.builder().attributeName("username").keyType(KeyType.HASH).build(),
+          KeySchemaElement.builder().attributeName("page").keyType(KeyType.RANGE).build()
+        )
+        .attributeDefinitions(
+          AttributeDefinition.builder().attributeName("username").attributeType(ScalarAttributeType.S).build(),
+          AttributeDefinition.builder().attributeName("page").attributeType(ScalarAttributeType.N).build()
+        )
+        .billingMode(BillingMode.PAY_PER_REQUEST)
+        .build()
+    ): Unit
 
   override def afterAll(): Unit =
     if client != null then client.close()
@@ -116,6 +132,75 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
 
       val loaded = cache.load(GameId(174430))
       loaded.get.name shouldBe "Gloomhaven"
+
+  "DynamoDbPlaysCache" should:
+    def play(id: Int): PlayData = PlayData(id, GameId(1), "Catan", "2025-01-01", 1, 60, Nil)
+
+    // Each page's expiry, by page number, straight from the table: None for a page kept for good.
+    def expiries(username: String): Map[Int, Option[Long]] =
+      client
+        .query(
+          QueryRequest
+            .builder()
+            .tableName("plays")
+            .keyConditionExpression("username = :u")
+            .expressionAttributeValues(java.util.Map.of(":u", AttributeValue.fromS(username)))
+            .build()
+        )
+        .items()
+        .asScala
+        .map(item => item.get("page").n().toInt -> Option(item.get("ttl")).map(_.n().toLong))
+        .toMap
+
+    "keep every page for good, stripping the expiry older rows were written with" in:
+      val cache = DynamoDbPlaysCache(client, "plays")
+      cache.append("keeper", List(play(1), play(2)))
+      // A page from before plays were kept indefinitely, with its 7-day expiry.
+      client.putItem(
+        PutItemRequest
+          .builder()
+          .tableName("plays")
+          .item(
+            java.util.Map.of(
+              "username",
+              AttributeValue.fromS("keeper"),
+              "page",
+              AttributeValue.fromN("2"),
+              "data",
+              AttributeValue.fromS("[]"),
+              "ttl",
+              AttributeValue.fromN("1767225600")
+            )
+          )
+          .build()
+      ): Unit
+
+      cache.touch("keeper")
+
+      expiries("keeper") shouldBe Map(0 -> None, 1 -> None, 2 -> None)
+
+    "keep BGG's count and the full-scan gap, and drop them with the plays" in:
+      val cache = DynamoDbPlaysCache(client, "plays")
+      cache.append("counter", List(play(5)))
+      cache.recordBggTotal("counter", 3)
+      cache.recordFullScanGap("counter", 2)
+
+      cache.tally("counter") shouldBe Some(PlaysTally(3, Some(2)))
+
+      cache.clear("counter")
+
+      cache.tally("counter") shouldBe None
+      cache.load("counter") shouldBe None
+
+    "keep older pages loadable alongside new plays" in:
+      val cache = DynamoDbPlaysCache(client, "plays")
+      cache.append("loader", List(play(10), play(11)))
+      cache.touch("loader")
+      cache.append("loader", List(play(12)))
+      cache.touch("loader")
+
+      cache.load("loader").map(_.map(_.playId)) shouldBe Some(List(12, 11, 10))
+      cache.maxPlayId("loader") shouldBe Some(12)
 
   "DynamoDbVectorStore" should:
     "save and load a vector" in:
@@ -203,8 +288,11 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
       store.save(StoredVector(GameId(600), "Binary Game", GameVector(Vector.fill(155)(0.3)), Instant.now()))
 
       val raw = client.getItem(
-        GetItemRequest.builder().tableName("vectors")
-          .key(Map("game_id" -> AttributeValue.fromN("600")).asJava).build()
+        GetItemRequest
+          .builder()
+          .tableName("vectors")
+          .key(Map("game_id" -> AttributeValue.fromN("600")).asJava)
+          .build()
       )
       raw.item().get("vector").b() should not be null
       raw.item().get("vector").s() shouldBe null
@@ -214,11 +302,17 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
       import io.circe.syntax.*
       val legacy = Vector.fill(155)(0.4)
       client.putItem(
-        PutItemRequest.builder().tableName("vectors").item(Map(
-          "game_id" -> AttributeValue.fromN("700"),
-          "name" -> AttributeValue.fromS("Legacy Game"),
-          "vector" -> AttributeValue.fromS(legacy.asJson.noSpaces)
-        ).asJava).build()
+        PutItemRequest
+          .builder()
+          .tableName("vectors")
+          .item(
+            Map(
+              "game_id" -> AttributeValue.fromN("700"),
+              "name" -> AttributeValue.fromS("Legacy Game"),
+              "vector" -> AttributeValue.fromS(legacy.asJson.noSpaces)
+            ).asJava
+          )
+          .build()
       )
       val store = DynamoDbVectorStore(client, "vectors")
       val loaded = store.load(GameId(700))
@@ -243,20 +337,29 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
       createTable("backfill-vectors", "game_id", ScalarAttributeType.N)
       val originalUpdatedAt = "2024-06-01T00:00:00Z"
       client.putItem(
-        PutItemRequest.builder().tableName("backfill-vectors").item(Map(
-          "game_id" -> AttributeValue.fromN("800"),
-          "name" -> AttributeValue.fromS("Backfill Game"),
-          "vector" -> AttributeValue.fromS(Vector.fill(155)(0.6).asJson.noSpaces),
-          "updated_at" -> AttributeValue.fromS(originalUpdatedAt)
-        ).asJava).build()
+        PutItemRequest
+          .builder()
+          .tableName("backfill-vectors")
+          .item(
+            Map(
+              "game_id" -> AttributeValue.fromN("800"),
+              "name" -> AttributeValue.fromS("Backfill Game"),
+              "vector" -> AttributeValue.fromS(Vector.fill(155)(0.6).asJson.noSpaces),
+              "updated_at" -> AttributeValue.fromS(originalUpdatedAt)
+            ).asJava
+          )
+          .build()
       )
       val store = DynamoDbVectorStore(client, "backfill-vectors")
 
       store.rewriteAll() shouldBe 1
 
       val raw = client.getItem(
-        GetItemRequest.builder().tableName("backfill-vectors")
-          .key(Map("game_id" -> AttributeValue.fromN("800")).asJava).build()
+        GetItemRequest
+          .builder()
+          .tableName("backfill-vectors")
+          .key(Map("game_id" -> AttributeValue.fromN("800")).asJava)
+          .build()
       )
       raw.item().get("vector").b() should not be null
       raw.item().get("vector").s() shouldBe null
@@ -276,12 +379,18 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
 
       // Insert a row missing the name attribute directly
       client.putItem(
-        PutItemRequest.builder().tableName("malformed-name-vectors").item(Map(
-          "game_id" -> AttributeValue.fromN("903"),
-          "vector" -> AttributeValue.fromB(
-            software.amazon.awssdk.core.SdkBytes.fromByteArray(VectorCodec.encode(Vector.fill(155)(0.3)))
+        PutItemRequest
+          .builder()
+          .tableName("malformed-name-vectors")
+          .item(
+            Map(
+              "game_id" -> AttributeValue.fromN("903"),
+              "vector" -> AttributeValue.fromB(
+                software.amazon.awssdk.core.SdkBytes.fromByteArray(VectorCodec.encode(Vector.fill(155)(0.3)))
+              )
+            ).asJava
           )
-        ).asJava).build()
+          .build()
       )
 
       val loaded = store.loadAll()
@@ -301,20 +410,26 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
 
       // Insert a row with a malformed updated_at timestamp (will be read during rewriteAll, not loadAll)
       client.putItem(
-        PutItemRequest.builder().tableName("malformed-timestamp-vectors").item(Map(
-          "game_id" -> AttributeValue.fromN("913"),
-          "name" -> AttributeValue.fromS("Malformed Timestamp Game"),
-          "vector" -> AttributeValue.fromB(
-            software.amazon.awssdk.core.SdkBytes.fromByteArray(VectorCodec.encode(Vector.fill(155)(0.7)))
-          ),
-          "updated_at" -> AttributeValue.fromS("not-a-valid-timestamp")
-        ).asJava).build()
+        PutItemRequest
+          .builder()
+          .tableName("malformed-timestamp-vectors")
+          .item(
+            Map(
+              "game_id" -> AttributeValue.fromN("913"),
+              "name" -> AttributeValue.fromS("Malformed Timestamp Game"),
+              "vector" -> AttributeValue.fromB(
+                software.amazon.awssdk.core.SdkBytes.fromByteArray(VectorCodec.encode(Vector.fill(155)(0.7)))
+              ),
+              "updated_at" -> AttributeValue.fromS("not-a-valid-timestamp")
+            ).asJava
+          )
+          .build()
       )
 
       // rewriteAll uses unprojected reads, so it will encounter the malformed timestamp.
       // It must not blank the corpus - the valid row must still be rewritten.
       val rewritten = store.rewriteAll()
-      rewritten shouldBe 1  // Only the valid row is rewritten; malformed row is dropped
+      rewritten shouldBe 1 // Only the valid row is rewritten; malformed row is dropped
 
       // Verify the valid row is present
       val loaded = store.loadAll()

@@ -347,6 +347,14 @@ class BggXmlClientSpec extends AnyWordSpec with Matchers:
       plays.head.gameId shouldBe GameId(30549)
       plays.head.players should have size 1
 
+    "read BGG's count of all the player's plays alongside a page" in:
+      val backend = stubBackend(body =
+        """<plays total="8172" page="3"><play id="1" date="2024-01-01" quantity="1" length="0"><item name="X" objecttype="thing" objectid="1"/></play></plays>"""
+      )
+      val client = BggXmlClient(defaultConfig, backend)
+
+      client.fetchPlaysPage("testuser", 3).map(_.total) shouldBe Right(Some(8172))
+
     "use correct URL with username and page params" in:
       var capturedUrl = ""
       val backend = SyncBackendStub

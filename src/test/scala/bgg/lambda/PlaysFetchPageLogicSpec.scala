@@ -1,7 +1,8 @@
 package bgg.lambda
 
 import bgg.TestFixtures.stubClient
-import bgg.cache.PlaysCache
+import bgg.bggapi.BggClient
+import bgg.cache.{MemoryPlaysCache, PlaysTally}
 import bgg.domain.*
 import bgg.prefetch.{PrefetchStatus, SqlitePrefetchStatusStore}
 import io.circe.parser.parse
@@ -10,7 +11,6 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.nio.file.{Files, Paths}
-import scala.collection.mutable
 
 class PlaysFetchPageLogicSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
 
@@ -25,18 +25,26 @@ class PlaysFetchPageLogicSpec extends AnyWordSpec with Matchers with BeforeAndAf
     prefetchStore.close()
     Files.deleteIfExists(Paths.get(prefetchDb)): Unit
 
-  private class TestPlaysCache extends PlaysCache:
-    val store: mutable.Map[String, List[PlayData]] = mutable.Map.empty
+  private class TestPlaysCache extends MemoryPlaysCache:
     var touched: List[String] = Nil
-    def save(username: String, plays: List[PlayData]): Unit = store(username) = plays
-    def load(username: String): Option[List[PlayData]] = store.get(username)
-    def isFresh(username: String, maxAgeSeconds: Long): Boolean = false
-    def append(username: String, plays: List[PlayData]): Unit =
-      store(username) = store.getOrElse(username, Nil) ++ plays
-    def maxPlayId(username: String): Option[Int] = store.get(username).flatMap(_.map(_.playId).maxOption)
-    def touch(username: String): Unit = touched = touched :+ username
+    override def touch(username: String): Unit = touched = touched :+ username
 
   private val testPlay = PlayData(1, GameId(100), "Catan", "2024-01-01", 1, 60, Nil)
+
+  private def play(id: Int): PlayData = PlayData(id, GameId(100), "Catan", "2024-01-01", 1, 60, Nil)
+
+  // Serves the same page, with BGG's count of the player's plays, whatever is asked for.
+  private def pagesOf(plays: List[PlayData], total: Int): BggClient =
+    val base = stubClient(playsResult = Right(plays))
+    new BggClient:
+      export base.{fetchCollection, fetchGeeklist, fetchHotGames, fetchGamesByIds, searchGames, fetchPlays}
+      override def fetchPlaysPage(username: String, page: Int): Either[Fail, PlaysPage] =
+        Right(PlaysPage(plays, Some(total)))
+
+  private def run(logic: PlaysFetchPageLogic, username: String, page: Int, cachedMaxPlayId: Int = -1) =
+    val cached = if cachedMaxPlayId >= 0 then s""","cachedMaxPlayId":$cachedMaxPlayId""" else ""
+    val input = s"""{"username":"$username","page":$page,"sourceType":"collection","sourceId":"$username"$cached}"""
+    parse(logic.handle(input)).toOption.get
 
   "PlaysFetchPageLogic" should:
 
@@ -66,6 +74,44 @@ class PlaysFetchPageLogicSpec extends AnyWordSpec with Matchers with BeforeAndAf
       result.hcursor.downField("done").as[Boolean].toOption.get shouldBe true
       prefetchStore.get(SourceType.Plays, "bob").map(_.status) shouldBe Some(PrefetchStatus.Completed)
       playsCache.touched should contain("bob")
+
+    "rescan in full when cached plays no longer add up to BGG's count" in:
+      val playsCache = TestPlaysCache()
+      // Plays 1-3 were cached, but a page of them has since gone missing.
+      playsCache.save("henry", List(play(3)))
+      playsCache.recordBggTotal("henry", 3)
+      playsCache.recordFullScanGap("henry", 0)
+      val logic = PlaysFetchPageLogic(pagesOf(List(play(4), play(3)), total = 4), playsCache, prefetchStore)
+
+      val result = run(logic, "henry", page = 1)
+
+      result.hcursor.downField("done").as[Boolean].toOption.get shouldBe false
+      result.hcursor.downField("nextPage").as[Int].toOption.get shouldBe 1
+      playsCache.load("henry") shouldBe None
+      playsCache.touched shouldBe empty
+
+    "finish as usual when cached plays add up, allowing for plays the parser skips" in:
+      val playsCache = TestPlaysCache()
+      playsCache.save("iris", List(play(3), play(2)))
+      // One play BGG counts never parses: the gap the last full scan saw.
+      playsCache.recordBggTotal("iris", 3)
+      playsCache.recordFullScanGap("iris", 1)
+      val logic = PlaysFetchPageLogic(pagesOf(List(play(4), play(3)), total = 4), playsCache, prefetchStore)
+
+      val result = run(logic, "iris", page = 1)
+
+      result.hcursor.downField("done").as[Boolean].toOption.get shouldBe true
+      playsCache.touched should contain("iris")
+
+    "note BGG's count and the gap a full scan ends with" in:
+      val playsCache = TestPlaysCache()
+      val firstPage = PlaysFetchPageLogic(pagesOf(List(play(2), play(1)), total = 3), playsCache, prefetchStore)
+      run(firstPage, "jack", page = 1)
+      val lastPage = PlaysFetchPageLogic(pagesOf(Nil, total = 3), playsCache, prefetchStore)
+
+      run(lastPage, "jack", page = 2, cachedMaxPlayId = 0)
+
+      playsCache.tally("jack") shouldBe Some(PlaysTally(3, Some(1)))
 
     "throw on first page failure" in:
       val client = stubClient(playsResult = Left(Fail.BggRateLimited("rate limited")))

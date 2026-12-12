@@ -2,7 +2,7 @@ package bgg.lambda
 
 import bgg.bggapi.BggClient
 import bgg.cache.PlaysCache
-import bgg.domain.SourceType
+import bgg.domain.{PlaysPage, SourceType}
 import bgg.prefetch.{PrefetchStatus, PrefetchStatusStore}
 import com.typesafe.scalalogging.StrictLogging
 import io.circe.{Json, parser}
@@ -72,9 +72,12 @@ class PlaysFetchPageLogic(
       prefetchStore.set(SourceType.Plays, input.username, PrefetchStatus.Processing)
       maxId
     else input.cachedMaxPlayId
+    // No cached plays to stop at: every page is fetched (the step function passes 0 for none).
+    val fullScan = cachedMaxPlayId.forall(_ <= 0)
 
-    bggClient.fetchPlays(input.username, input.page) match
-      case Right(plays) if plays.nonEmpty =>
+    bggClient.fetchPlaysPage(input.username, input.page) match
+      case Right(PlaysPage(plays, bggTotal)) if plays.nonEmpty =>
+        if input.page == 1 then bggTotal.foreach(playsCache.recordBggTotal(input.username, _))
         val (newPlays, hitCached) = cachedMaxPlayId match
           case Some(maxId) =>
             val fresh = plays.takeWhile(_.playId > maxId)
@@ -85,8 +88,9 @@ class PlaysFetchPageLogic(
         if newPlays.nonEmpty then playsCache.append(input.username, newPlays)
 
         if hitCached then
-          markPlaysComplete(input.username)
           val total = countTotal(input.username)
+          if drifted(input.username, total) then return restartAsFullScan(input)
+          markPlaysComplete(input.username)
           logger.info(s"Caught up to cached plays for ${input.username} on page ${input.page} ($total total)")
           PlaysFetchPageOutput(
             nextPage = input.page,
@@ -112,8 +116,10 @@ class PlaysFetchPageLogic(
           )
 
       case Right(_) =>
-        markPlaysComplete(input.username)
         val total = countTotal(input.username)
+        if fullScan then recordFullScanGap(input.username, total)
+        else if drifted(input.username, total) then return restartAsFullScan(input)
+        markPlaysComplete(input.username)
         logger.info(s"Plays fetch complete for ${input.username} after ${input.page - 1} pages ($total plays)")
         PlaysFetchPageOutput(
           nextPage = input.page,
@@ -141,6 +147,29 @@ class PlaysFetchPageLogic(
           sourceId = input.sourceId,
           cachedMaxPlayId = cachedMaxPlayId
         )
+
+  // Whether the cache no longer matches BGG's count of the player's plays (see PlaysTally).
+  private def drifted(username: String, cached: Int): Boolean =
+    playsCache.tally(username).exists(_.drifted(cached))
+
+  // Notes how far short of BGG's count a full scan fell, for later refreshes to compare with.
+  private def recordFullScanGap(username: String, cached: Int): Unit =
+    playsCache.tally(username).foreach(t => playsCache.recordFullScanGap(username, t.bggTotal - cached))
+
+  // Drops the player's cached plays and starts over from page 1, with nothing to stop at. The
+  // full scan records its own gap when it ends, so this can't repeat within one run.
+  private def restartAsFullScan(input: PlaysFetchPageInput): PlaysFetchPageOutput =
+    logger.info(s"Cached plays for ${input.username} don't add up to BGG's count; rescanning in full")
+    playsCache.clear(input.username)
+    PlaysFetchPageOutput(
+      nextPage = 1,
+      done = false,
+      totalSoFar = 0,
+      username = input.username,
+      sourceType = input.sourceType,
+      sourceId = input.sourceId,
+      cachedMaxPlayId = None
+    )
 
   private def markPlaysComplete(username: String): Unit =
     playsCache.touch(username)
