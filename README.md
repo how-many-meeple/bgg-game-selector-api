@@ -144,6 +144,8 @@ GET /game/174430
 
 `expands` lists the base game ids an expansion expands (empty for a base game). `expansion_ids` lists every expansion BGG knows for the game; it is `null` on a game cached before the field existed, until its cache entry refreshes.
 
+Two longer fields, `description` (plain text) and `publishers` (a list of names), are left out of every response unless named in `Bgg-Field-Whitelist`. This endpoint refetches a game cached before they existed when either is asked for; list endpoints return `null` for such a game until its cache entry refreshes.
+
 **Error (404):**
 ```json
 {"error": "Game 99999 not found"}

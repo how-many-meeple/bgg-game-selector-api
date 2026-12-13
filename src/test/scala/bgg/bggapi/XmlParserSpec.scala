@@ -284,6 +284,43 @@ class XmlParserSpec extends AnyWordSpec with Matchers:
 
       XmlParser.parseThings(xml).head.expansionIds shouldBe Some(Nil)
 
+    "read the description, decoding the entities BGG escapes twice" in:
+      val xml =
+        <items>
+          <item type="boardgame" id="1">
+            <name type="primary" value="Necropolis"/>
+            <description>{
+          "The dead awaken &mdash; for $5&#10;Bones &amp;amp; &unknown; &#99999999; caf&eacute; "
+        }</description>
+          </item>
+        </items>
+
+      XmlParser.parseThings(xml).head.description shouldBe
+        Some("The dead awaken \u2014 for $5\nBones &amp; &unknown; &#99999999; caf\u00e9")
+
+    "treat a missing or blank description as none" in:
+      val xml =
+        <items>
+          <item type="boardgame" id="1"><name type="primary" value="Missing"/></item>
+          <item type="boardgame" id="2"><name type="primary" value="Blank"/><description> </description></item>
+        </items>
+
+      XmlParser.parseThings(xml).map(_.description) shouldBe List(None, None)
+
+    "list every publisher, and none as a known empty list" in:
+      val xml =
+        <items>
+          <item type="boardgame" id="1">
+            <name type="primary" value="Ryugu"/>
+            <link type="boardgamepublisher" id="10" value="14games"/>
+            <link type="boardgamedesigner" id="11" value="Someone"/>
+            <link type="boardgamepublisher" id="12" value="Second Press"/>
+          </item>
+          <item type="boardgame" id="2"><name type="primary" value="Unpublished"/></item>
+        </items>
+
+      XmlParser.parseThings(xml).map(_.publishers) shouldBe List(Some(List("14games", "Second Press")), Some(Nil))
+
     "use primary name and ignore alternates" in:
       val xml =
         <items>

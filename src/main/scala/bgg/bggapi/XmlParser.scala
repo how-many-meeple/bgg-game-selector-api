@@ -2,6 +2,8 @@ package bgg.bggapi
 
 import bgg.domain.{GameData, GameId, PlayData, PlayPlayer, PlayerSuggestion, PlaysPage}
 
+import scala.util.matching.Regex
+import scala.xml.parsing.XhtmlEntities
 import scala.xml.{Node, NodeSeq}
 
 // Parses BGG XML API v2 /thing responses into GameData
@@ -56,9 +58,26 @@ private[bggapi] object XmlParser:
         image = image,
         thumbnail = thumbnail,
         expands = expands,
-        expansionIds = Some(expansionIds)
+        expansionIds = Some(expansionIds),
+        description = parseDescription(item),
+        publishers = Some(attrValues(item \ "link", "boardgamepublisher"))
       )
     }
+
+  private def parseDescription(item: Node): Option[String] =
+    (item \ "description").headOption.map(n => decodeEntities(n.text).trim).filter(_.nonEmpty)
+
+  private val EntityPattern: Regex = "&(?:#(\\d+)|(\\w+));".r
+
+  // BGG escapes descriptions twice, so the text of the parsed XML still holds entities such as
+  // "&#10;" and "&mdash;". Anything unrecognised is left as it is.
+  private def decodeEntities(text: String): String =
+    EntityPattern.replaceAllIn(text, m => Regex.quoteReplacement(decodeEntity(m).getOrElse(m.matched)))
+
+  private def decodeEntity(entity: Regex.Match): Option[String] =
+    Option(entity.group(1)) match
+      case Some(code) => code.toIntOption.filter(Character.isValidCodePoint).map(Character.toString)
+      case None       => XhtmlEntities.entMap.get(entity.group(2)).map(_.toString)
 
   private def parsePollSuggestions(item: Node): List[PlayerSuggestion] =
     val poll = (item \ "poll").find(n => (n \ "@name").text == "suggested_numplayers")

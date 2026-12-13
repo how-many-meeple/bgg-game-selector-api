@@ -154,10 +154,10 @@ class ApiEndpoints(
     .out(jsonBody[Json])
     .handle { (id, hdrs) =>
       val filters = HeaderFilters.fromHeaders(hdrs)
-      gameService.resolveGameIds(List(GameId(id))).flatMap {
-        case game :: _ => Right(FieldReduction(List(game), filters.fieldWhitelist).head)
-        case Nil       => Left(Fail.NotFound(s"Game $id not found"))
-      }
+      val game =
+        if FieldReduction.wantsDetails(filters.fieldWhitelist) then gameService.resolveGameWithDetails(GameId(id))
+        else gameService.resolveGame(GameId(id))
+      game.map(g => FieldReduction(List(g), filters.fieldWhitelist).head)
     }
 
   // GET /game/:id/expansions — every expansion BGG lists for the game, sorted by name
@@ -413,7 +413,7 @@ class ApiEndpoints(
         r.gameId.value,
         r.name,
         math.round(r.similarityScore * ScorePrecision) / ScorePrecision,
-        gameMap.get(r.gameId).map(_.toJson)
+        gameMap.get(r.gameId).map(g => FieldReduction.withoutDetails(g.toJson))
       )
     }
 

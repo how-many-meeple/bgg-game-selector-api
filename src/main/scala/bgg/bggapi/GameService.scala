@@ -42,22 +42,29 @@ class GameService(
       case OnCacheMiss.FetchLive => fetch
       case OnCacheMiss.Defer     => Left(Fail.NotCached(what))
 
+  def resolveGame(id: GameId): Either[Fail, GameData] = resolveGameHaving(id)(_ => true)
+
+  // As resolveGame, but a game cached before descriptions and publishers were recorded is
+  // refetched to learn them.
+  def resolveGameWithDetails(id: GameId): Either[Fail, GameData] = resolveGameHaving(id)(_.hasDetails)
+
   // Every expansion BGG lists for a base game, sorted by name. A base game cached before its
   // expansion list was recorded is refetched from BGG (and re-cached) to learn it.
   def resolveExpansions(id: GameId): Either[Fail, List[GameData]] =
-    resolveWithExpansionIds(id).flatMap { game =>
+    resolveGameHaving(id)(_.expansionIds.isDefined).flatMap { game =>
       game.expansionIds match
         case Some(ids) if ids.nonEmpty => resolveGameIds(ids.distinct)
         case _                         => Right(Nil)
     }
 
-  private def resolveWithExpansionIds(id: GameId): Either[Fail, GameData] =
-    gameCache.loadBatch(List(id)).find(_.expansionIds.isDefined) match
+  // The cached game if it has what the caller needs, else fetched from BGG and re-cached.
+  private def resolveGameHaving(id: GameId)(isComplete: GameData => Boolean): Either[Fail, GameData] =
+    gameCache.loadBatch(List(id)).find(isComplete) match
       case Some(game) => Right(game)
       case None =>
         bggClient.fetchGamesByIds(List(id)).flatMap {
           case game :: _ =>
-            // replace, not save: an entry cached before expansionIds existed must be upgraded
+            // replace, not save: an entry cached before a needed field existed must be upgraded
             gameCache.replace(game, clock())
             syncVector(game)
             Right(game)

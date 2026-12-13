@@ -577,6 +577,18 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       json.hcursor.get[String]("name").toOption shouldBe Some("Catan")
       json.hcursor.keys.map(_.toSet) shouldBe Some(Set("name", "id"))
 
+    "learn the description of a game cached without one when asked for it" in:
+      gameCache.save(testGame(42, "Catan"), Instant.now())
+      val detailed = testGame(42, "Catan").copy(description = Some("Trade wood"), publishers = Some(Nil))
+      val backend = makeBackend(makeEndpoints(stubClient(gamesResult = Right(List(detailed)))))
+      val response = basicRequest
+        .get(uri"http://test/game/42")
+        .header("Bgg-Field-Whitelist", "id,description")
+        .response(asStringAlways)
+        .send(backend)
+
+      parseJson(response.body).flatMap(_.hcursor.get[String]("description")) shouldBe Right("Trade wood")
+
   "GET /game/:id/expansions" should:
     "return the game's expansions sorted by name, honouring the field whitelist" in:
       gameCache.save(testGame(10, "Wingspan").copy(expansionIds = Some(List(GameId(21), GameId(20)))), Instant.now())

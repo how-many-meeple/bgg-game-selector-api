@@ -315,18 +315,18 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
       service.cachedCollection("alice").map((result, coverage) => (result.games.map(_.id), coverage)) shouldBe
         Some((List(GameId(1)), Coverage.Partial(1, Some(3))))
 
-  "resolveExpansions" should:
-    def byIdClient(games: GameData*)(onFetch: List[GameId] => Unit = _ => ()): BggClient = new BggClient:
-      private val byId = games.map(g => g.id -> g).toMap
-      def fetchCollection(username: String, retries: Int): Either[Fail, List[CollectionItem]] = Right(Nil)
-      def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
-      def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
-      def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
-        onFetch(ids)
-        Right(ids.flatMap(byId.get))
-      def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
-      def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
+  private def byIdClient(games: GameData*)(onFetch: List[GameId] => Unit = _ => ()): BggClient = new BggClient:
+    private val byId = games.map(g => g.id -> g).toMap
+    def fetchCollection(username: String, retries: Int): Either[Fail, List[CollectionItem]] = Right(Nil)
+    def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
+    def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
+    def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
+      onFetch(ids)
+      Right(ids.flatMap(byId.get))
+    def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+    def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
+  "resolveExpansions" should:
     val base = testGame(10, "Wingspan").copy(expansionIds = Some(List(GameId(21), GameId(20))))
     val europe = testGame(20, "Wingspan: European").copy(expansion = true, expands = List(GameId(10)))
     val oceania = testGame(21, "Wingspan: Oceania").copy(expansion = true, expands = List(GameId(10)))
@@ -360,6 +360,33 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
 
       service.resolveExpansions(GameId(404)) shouldBe a[Left[?, ?]]
       service.resolveExpansions(GameId(404)).left.toOption.get shouldBe a[Fail.NotFound]
+
+  "resolveGameWithDetails" should:
+    val detailed = testGame(1, "Catan").copy(description = Some("Trade wood"), publishers = Some(List("KOSMOS")))
+
+    def serviceCounting(fetched: mutable.ListBuffer[List[GameId]]): GameService =
+      GameService(
+        byIdClient(detailed)(ids => fetched += ids),
+        TestCacheProvider(gameCache, vectorStore),
+        50,
+        () => Instant.now()
+      )
+
+    "refetch a game cached without details, once" in:
+      gameCache.save(testGame(1, "Catan"), Instant.now())
+      val fetched = mutable.ListBuffer.empty[List[GameId]]
+      val service = serviceCounting(fetched)
+
+      service.resolveGameWithDetails(GameId(1)) shouldBe Right(detailed)
+      service.resolveGameWithDetails(GameId(1)) shouldBe Right(detailed)
+      fetched.toList shouldBe List(List(GameId(1)))
+
+    "not be needed for a caller that did not ask for details" in:
+      gameCache.save(testGame(1, "Catan"), Instant.now())
+      val fetched = mutable.ListBuffer.empty[List[GameId]]
+
+      serviceCounting(fetched).resolveGame(GameId(1)) shouldBe Right(testGame(1, "Catan"))
+      fetched shouldBe empty
 
   "resolveGameIds (vectorize paths)" should:
     "vectorize a mature game with enough ratings" in:
