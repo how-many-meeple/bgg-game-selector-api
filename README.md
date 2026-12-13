@@ -146,6 +146,8 @@ GET /game/174430
 
 Two longer fields, `description` (plain text) and `publishers` (a list of names), are left out of every response unless named in `Bgg-Field-Whitelist`. This endpoint refetches a game cached before they existed when either is asked for; list endpoints return `null` for such a game until its cache entry refreshes.
 
+Asking a list endpoint for these fields on thousands of games can exceed Lambda's 6 MB response limit, which returns an error. With every other field included, about 6,000 games is the most that fits; for larger lists, request fewer fields.
+
 **Error (404):**
 ```json
 {"error": "Game 99999 not found"}
