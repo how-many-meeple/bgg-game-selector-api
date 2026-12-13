@@ -179,6 +179,24 @@ class GameDataDecoderSpec extends AnyWordSpec with Matchers:
         decode[GameData](json) shouldBe Right(original)
     }
 
+    "decode a cached game from before details existed as not having them" in {
+      val json = """{
+        "id": 1, "name": "Old Entry", "yearpublished": null, "minplayers": null,
+        "maxplayers": null, "minplaytime": null, "maxplaytime": null,
+        "playingtime": null, "expansion": false, "stats": {}
+      }"""
+
+      decode[GameData](json).map(g => (g.description, g.hasDetails)) shouldBe Right((None, false))
+    }
+
+    "round-trip a description and publishers, so the cache keeps them" in {
+      val original = bgg.TestFixtures
+        .testGame(484446, "Necropolis")
+        .copy(description = Some("The dead awaken"), publishers = Some(List("ParaMyth Games")))
+
+      decode[GameData](original.toJson.noSpaces) shouldBe Right(original)
+    }
+
     "round-trip an expansion's base games" in {
       val original = bgg.TestFixtures
         .testGame(290837, "Wingspan: European Expansion")

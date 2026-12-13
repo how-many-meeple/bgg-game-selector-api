@@ -144,6 +144,10 @@ GET /game/174430
 
 `expands` lists the base game ids an expansion expands (empty for a base game). `expansion_ids` lists every expansion BGG knows for the game; it is `null` on a game cached before the field existed, until its cache entry refreshes.
 
+Two longer fields, `description` (plain text) and `publishers` (a list of names), are left out of every response unless named in `Bgg-Field-Whitelist`. This endpoint refetches a game cached before they existed when either is asked for; list endpoints return `null` for such a game until its cache entry refreshes.
+
+Asking a list endpoint for these fields on thousands of games can exceed Lambda's 6 MB response limit, which returns an error. With every other field included, about 6,000 games is the most that fits; for larger lists, request fewer fields.
+
 **Error (404):**
 ```json
 {"error": "Game 99999 not found"}
@@ -163,7 +167,7 @@ Play history for a BGG user, grouped by game. Includes metadata indicating wheth
 
 ### GET /search/:query
 
-Search BGG for games by name (minimum 3 characters).
+Search BGG for games by name (minimum 3 characters). Returns up to 20 games: exact title matches first, then the rest by number of ratings. Filter fields with `Bgg-Field-Whitelist`. BGG's matches are cached for a day. Less likely matches are left out when BGG is slow to return them.
 
 ### POST /prefetch
 

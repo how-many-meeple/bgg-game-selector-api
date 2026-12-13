@@ -284,41 +284,37 @@ class BggXmlClientSpec extends AnyWordSpec with Matchers:
       capturedUrl should include("query=gloomhaven")
       capturedUrl should include("type=boardgame")
 
-    "limit results to 20 ids and fetch them in a single batched call" in:
-      val manyResultsXml =
-        "<items>" +
-          (1 to 25)
-            .map(i => s"""<item type="boardgame" id="$i"><name type="primary" value="Game $i"/></item>""")
-            .mkString +
-          "</items>"
-      var fetchCount = 0
-      var fetchedIds = List.empty[String]
+    "return every matching title without looking up the games" in:
+      val searchXml =
+        """<items>
+          |  <item type="boardgame" id="352413"><name type="primary" value="10 Clues"/></item>
+          |  <item type="boardgame" id="1294"><name type="alternate" value="Cluedo"/></item>
+          |</items>""".stripMargin
+      var requestCount = 0
       val backend = SyncBackendStub
-        .whenRequestMatchesPartial { request =>
-          val url = request.uri.toString
-          if url.contains("search") then ResponseStub.adjust(manyResultsXml, StatusCode.Ok)
-          else
-            fetchCount += 1
-            fetchedIds = request.uri.params.get("id").map(_.split(",").toList).getOrElse(Nil)
-            ResponseStub.adjust(thingXml, StatusCode.Ok)
+        .whenRequestMatchesPartial { _ =>
+          requestCount += 1
+          ResponseStub.adjust(searchXml, StatusCode.Ok)
         }
       val client = BggXmlClient(defaultConfig, backend)
 
-      val result = client.searchGames("game")
+      client.searchGames("clue") shouldBe
+        Right(List(SearchHit(GameId(352413), "10 Clues"), SearchHit(GameId(1294), "Cluedo")))
+      requestCount shouldBe 1
 
-      fetchCount shouldBe 1
-      fetchedIds should have size 20
-      result.map(_.map(_.name)) shouldBe Right(List("Gloomhaven"))
+    "ignore results without a usable id or a name" in:
+      val searchXml =
+        """<items>
+          |  <item id="1"/>
+          |  <item id="none"><name value="Bad id"/></item>
+          |  <item id="174430"><name value="Gloomhaven"/></item>
+          |</items>""".stripMargin
+      val client = BggXmlClient(defaultConfig, stubBackend(body = searchXml))
+
+      client.searchGames("gloomhaven") shouldBe Right(List(SearchHit(GameId(174430), "Gloomhaven")))
 
     "propagate a rate-limit failure rather than swallowing it" in:
-      val searchXml =
-        """<items><item type="boardgame" id="1"><name type="primary" value="Game 1"/></item></items>"""
-      val backend = SyncBackendStub
-        .whenRequestMatchesPartial { request =>
-          if request.uri.toString.contains("search") then ResponseStub.adjust(searchXml, StatusCode.Ok)
-          else ResponseStub.adjust("", StatusCode.TooManyRequests)
-        }
-      val client = BggXmlClient(defaultConfig, backend)
+      val client = BggXmlClient(defaultConfig, stubBackend(statusCode = StatusCode.TooManyRequests))
 
       client.searchGames("game") shouldBe Left(Fail.BggRateLimited("BGG rate limit exceeded after retries"))
 

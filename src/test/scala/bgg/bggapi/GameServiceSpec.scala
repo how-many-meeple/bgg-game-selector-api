@@ -11,6 +11,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import java.nio.file.{Files, Paths}
 import java.time.Instant
 import scala.collection.mutable
+import scala.concurrent.duration.*
 
 class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
 
@@ -44,7 +45,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
     def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
     def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
     def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(Nil)
-    def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+    def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
     def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] =
       if page == 1 then playsPage1 else Right(Nil)
 
@@ -87,7 +88,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(Nil)
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] =
           pageRequests = pageRequests :+ page
           if page <= 2 then Right(List(testPlay.copy(playId = page)))
@@ -110,7 +111,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(Nil)
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] =
           pageRequests = pageRequests :+ page
           if page == 1 then Right(List(testPlay))
@@ -150,7 +151,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(Nil)
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] =
           fetchCount += 1
           Right(List(testPlay))
@@ -173,6 +174,111 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
       noException should be thrownBy service.fetchAndCachePlays("ghost")
       playsCache.store.get("ghost") shouldBe None
 
+  "search" should:
+    def searchClient(
+        hits: List[SearchHit],
+        fetch: List[GameId] => Either[Fail, List[GameData]]
+    ): BggClient =
+      val base = stubClient()
+      new BggClient:
+        export base.{fetchCollection, fetchGeeklist, fetchHotGames, fetchPlays}
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(hits)
+        def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = fetch(ids)
+
+    def searchService(client: BggClient, requestCache: MemoryRequestCache = MemoryRequestCache()): GameService =
+      val caches = TestCacheProvider(gameCache, vectorStore, requestCache = requestCache)
+      GameService(client, caches, 50, () => Instant.now())
+
+    def numberedHits(count: Int): List[SearchHit] =
+      (1 to count).toList.map(i => SearchHit(GameId(i), s"Risk $i"))
+
+    "find an exact title that BGG lists after a hundred others" in:
+      val hits = (1 to 100).toList.map(i => SearchHit(GameId(i), s"Expansion $i for Risk")) :+
+        SearchHit(GameId(181), "Risk")
+      val batchSizes = java.util.concurrent.ConcurrentLinkedQueue[Int]()
+      val client = searchClient(
+        hits,
+        ids =>
+          batchSizes.add(ids.size): Unit
+          Right(ids.map(id => testGame(id.value, hits.find(_.id == id).fold("")(_.name))))
+      )
+
+      val games = searchService(client).search("risk").toOption.get
+
+      games.head.name shouldBe "Risk"
+      games should have size 20
+      batchSizes.toArray.toList shouldBe List(20, 20, 20)
+
+    "ask BGG only for games that aren't cached, and cache those" in:
+      gameCache.save(testGame(1, "Risk"), Instant.now())
+      var requested = List.empty[GameId]
+      val client = searchClient(
+        List(SearchHit(GameId(1), "Risk"), SearchHit(GameId(2), "Risk Legacy")),
+        ids =>
+          requested = ids
+          Right(List(testGame(2, "Risk Legacy")))
+      )
+
+      searchService(client).search("risk").map(_.map(_.name)) shouldBe Right(List("Risk", "Risk Legacy"))
+      requested shouldBe List(GameId(2))
+      gameCache.loadBatch(List(GameId(2))).map(_.name) shouldBe List("Risk Legacy")
+
+    "fail when BGG rate-limits the lookup of the best matches" in:
+      val limited = Left(Fail.BggRateLimited("slow down"))
+      val client = searchClient(numberedHits(40), ids => if ids.contains(GameId(1)) then limited else Right(Nil))
+
+      searchService(client).search("risk") shouldBe limited
+
+    "still return the best matches when the lookup of the others fails" in:
+      val client = searchClient(
+        numberedHits(40),
+        ids => if ids.contains(GameId(1)) then Right(List(testGame(1, "Risk 1"))) else Left(Fail.BggRateLimited("no"))
+      )
+
+      searchService(client).search("risk").map(_.map(_.name)) shouldBe Right(List("Risk 1"))
+
+    "not wait for a slow lookup of the other matches" in:
+      val client = searchClient(
+        numberedHits(40),
+        ids =>
+          if !ids.contains(GameId(1)) then Thread.sleep(30000)
+          Right(ids.map(id => testGame(id.value, s"Risk ${id.value}")))
+      )
+      val service =
+        GameService(client, TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now(), 50.millis)
+
+      val started = System.nanoTime()
+      val games = service.search("risk").toOption.get
+
+      games.map(_.id.value).toSet shouldBe (1 to 20).toSet
+      (System.nanoTime() - started).nanos should be < 10.seconds
+
+    "remember BGG's matches for a repeat of the query, whatever its casing" in:
+      var searches = 0
+      val client = searchClient(List(SearchHit(GameId(1), "Risk")), _ => Right(List(testGame(1, "Risk"))))
+      val counting = new BggClient:
+        export client.{fetchCollection, fetchGeeklist, fetchHotGames, fetchPlays, fetchGamesByIds}
+        def searchGames(query: String): Either[Fail, List[SearchHit]] =
+          searches += 1
+          client.searchGames(query)
+      val service = searchService(counting, MemoryRequestCache())
+
+      service.search("Risk").map(_.map(_.name)) shouldBe Right(List("Risk"))
+      service.search(" risk ").map(_.map(_.name)) shouldBe Right(List("Risk"))
+      searches shouldBe 1
+
+    "ask BGG again after a search that found nothing" in:
+      val requestCache = MemoryRequestCache()
+
+      searchService(searchClient(Nil, _ => Right(Nil)), requestCache).search("new game") shouldBe Right(Nil)
+
+      requestCache.store shouldBe empty
+
+    "return nothing when BGG finds nothing" in:
+      val client = searchClient(Nil, _ => fail("should not look up any games"))
+
+      searchService(client).search("zzqqxx") shouldBe Right(Nil)
+
   "resolveHotGames" should:
     "cache result in request cache and serve from cache on second call" in:
       var fetchCount = 0
@@ -183,7 +289,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
           fetchCount += 1
           Right(List(GameId(1)))
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(testGame(1, "Catan")))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val reqCache = MemoryRequestCache()
@@ -206,7 +312,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
           Right(List(testGame(1, "Catan"), testGame(2, "Pandemic")))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore, requestCache = MemoryRequestCache())
@@ -225,7 +331,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(testGame(1, "Catan")))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore, requestCache = MemoryRequestCache())
@@ -246,7 +352,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(testGame(1, "Catan")))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore, requestCache = requestCache)
@@ -266,7 +372,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(testGame(1, "Catan")))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore, requestCache = requestCache)
@@ -315,18 +421,18 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
       service.cachedCollection("alice").map((result, coverage) => (result.games.map(_.id), coverage)) shouldBe
         Some((List(GameId(1)), Coverage.Partial(1, Some(3))))
 
-  "resolveExpansions" should:
-    def byIdClient(games: GameData*)(onFetch: List[GameId] => Unit = _ => ()): BggClient = new BggClient:
-      private val byId = games.map(g => g.id -> g).toMap
-      def fetchCollection(username: String, retries: Int): Either[Fail, List[CollectionItem]] = Right(Nil)
-      def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
-      def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
-      def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
-        onFetch(ids)
-        Right(ids.flatMap(byId.get))
-      def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
-      def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
+  private def byIdClient(games: GameData*)(onFetch: List[GameId] => Unit = _ => ()): BggClient = new BggClient:
+    private val byId = games.map(g => g.id -> g).toMap
+    def fetchCollection(username: String, retries: Int): Either[Fail, List[CollectionItem]] = Right(Nil)
+    def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
+    def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
+    def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
+      onFetch(ids)
+      Right(ids.flatMap(byId.get))
+    def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
+    def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
+  "resolveExpansions" should:
     val base = testGame(10, "Wingspan").copy(expansionIds = Some(List(GameId(21), GameId(20))))
     val europe = testGame(20, "Wingspan: European").copy(expansion = true, expands = List(GameId(10)))
     val oceania = testGame(21, "Wingspan: Oceania").copy(expansion = true, expands = List(GameId(10)))
@@ -361,6 +467,33 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
       service.resolveExpansions(GameId(404)) shouldBe a[Left[?, ?]]
       service.resolveExpansions(GameId(404)).left.toOption.get shouldBe a[Fail.NotFound]
 
+  "resolveGameWithDetails" should:
+    val detailed = testGame(1, "Catan").copy(description = Some("Trade wood"), publishers = Some(List("KOSMOS")))
+
+    def serviceCounting(fetched: mutable.ListBuffer[List[GameId]]): GameService =
+      GameService(
+        byIdClient(detailed)(ids => fetched += ids),
+        TestCacheProvider(gameCache, vectorStore),
+        50,
+        () => Instant.now()
+      )
+
+    "refetch a game cached without details, once" in:
+      gameCache.save(testGame(1, "Catan"), Instant.now())
+      val fetched = mutable.ListBuffer.empty[List[GameId]]
+      val service = serviceCounting(fetched)
+
+      service.resolveGameWithDetails(GameId(1)) shouldBe Right(detailed)
+      service.resolveGameWithDetails(GameId(1)) shouldBe Right(detailed)
+      fetched.toList shouldBe List(List(GameId(1)))
+
+    "not be needed for a caller that did not ask for details" in:
+      gameCache.save(testGame(1, "Catan"), Instant.now())
+      val fetched = mutable.ListBuffer.empty[List[GameId]]
+
+      serviceCounting(fetched).resolveGame(GameId(1)) shouldBe Right(testGame(1, "Catan"))
+      fetched shouldBe empty
+
   "resolveGameIds (vectorize paths)" should:
     "vectorize a mature game with enough ratings" in:
       val matureGame = testGame(1, "Old Classic").copy(yearPublished = Some(2010), usersRated = Some(1000))
@@ -369,7 +502,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(matureGame))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore)
@@ -386,7 +519,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(lowRated))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore)
@@ -404,7 +537,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(newGame))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore)
@@ -422,7 +555,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(tooNew))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore)
@@ -440,7 +573,7 @@ class GameServiceSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach:
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(List(expansion))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val caches = TestCacheProvider(gameCache, vectorStore)

@@ -1,7 +1,7 @@
 package bgg.bggapi
 
 import bgg.config.BggConfig
-import bgg.domain.{CollectionItem, Fail, GameData, GameId, PlayData, PlaysPage}
+import bgg.domain.{CollectionItem, Fail, GameData, GameId, PlayData, PlaysPage, SearchHit}
 import com.typesafe.scalalogging.StrictLogging
 import sttp.client4.*
 import sttp.model.StatusCode
@@ -16,7 +16,6 @@ class BggXmlClient(config: BggConfig, backend: SyncBackend) extends BggClient wi
   private val ApiV1Base = "https://boardgamegeek.com/xmlapi"
   private val ThingBatchSize = 20
   private val MinSearchLength = 3
-  private val SearchResultLimit = 20
   private val readTimeout = config.timeoutSeconds.seconds
 
   private def authHeaders: Map[String, String] =
@@ -110,14 +109,11 @@ class BggXmlClient(config: BggConfig, backend: SyncBackend) extends BggClient wi
         (xml \ "item").toList.flatMap(n => (n \ "@id").headOption.map(id => GameId(id.text.toInt)))
       }
 
-  def searchGames(query: String): Either[Fail, List[GameData]] =
+  def searchGames(query: String): Either[Fail, List[SearchHit]] =
     if query.length < MinSearchLength then Right(Nil)
     else
       getWithRetry(s"$ApiV2Base/search", Map("query" -> query, "type" -> "boardgame"))
-        .flatMap { xml =>
-          val ids = (xml \ "item").toList.map(n => GameId((n \ "@id").text.toInt)).take(SearchResultLimit)
-          fetchGamesByIds(ids)
-        }
+        .map(XmlParser.parseSearchHits)
 
   def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] =
     fetchPlaysPage(username, page).map(_.plays)

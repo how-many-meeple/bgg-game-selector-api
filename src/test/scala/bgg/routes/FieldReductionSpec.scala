@@ -37,6 +37,16 @@ class FieldReductionSpec extends AnyWordSpec with Matchers:
       json.hcursor.get[Int]("yearpublished").toOption shouldBe Some(2020)
       json.hcursor.get[Int]("minplayers").toOption shouldBe Some(2)
 
+    "leave out the description and publishers unless they are asked for" in:
+      val detailed = game(1, "Catan").copy(description = Some("Trade wood"), publishers = Some(List("KOSMOS")))
+
+      val everything = FieldReduction(List(detailed), None).head
+      everything.hcursor.keys.get.toSet.intersect(GameData.DetailFields) shouldBe empty
+
+      val asked = FieldReduction(List(detailed), Some(List("description", "publishers"))).head
+      asked.hcursor.get[String]("description") shouldBe Right("Trade wood")
+      asked.hcursor.get[List[String]]("publishers") shouldBe Right(List("KOSMOS"))
+
     "filter to only specified fields" in:
       val games = List(game(1, "Catan"))
       val result = FieldReduction(games, Some(List("name", "id")))

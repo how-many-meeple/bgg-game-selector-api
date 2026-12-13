@@ -1,19 +1,21 @@
 package bgg.bggapi
 
 import bgg.cache.{CacheKeys, CacheProvider}
-import bgg.domain.{CollectionItem, CollectionResult, Coverage, Fail, GameData, GameId, PlayData}
+import bgg.domain.{CollectionItem, CollectionResult, Coverage, Fail, GameData, GameId, PlayData, SearchHit}
 import bgg.store.StoredVector
 import bgg.vector.VectorMath
 import com.typesafe.scalalogging.StrictLogging
 import ox.*
 
 import java.time.{Instant, Year}
+import scala.concurrent.duration.*
 
 class GameService(
     bggClient: BggClient,
     caches: CacheProvider,
     vectorMinRatings: Int,
-    clock: () => Instant
+    clock: () => Instant,
+    searchExtrasLimit: FiniteDuration = 5.seconds
 ) extends StrictLogging:
 
   private val gameCache = caches.gameCache
@@ -42,22 +44,29 @@ class GameService(
       case OnCacheMiss.FetchLive => fetch
       case OnCacheMiss.Defer     => Left(Fail.NotCached(what))
 
+  def resolveGame(id: GameId): Either[Fail, GameData] = resolveGameHaving(id)(_ => true)
+
+  // As resolveGame, but a game cached before descriptions and publishers were recorded is
+  // refetched to learn them.
+  def resolveGameWithDetails(id: GameId): Either[Fail, GameData] = resolveGameHaving(id)(_.hasDetails)
+
   // Every expansion BGG lists for a base game, sorted by name. A base game cached before its
   // expansion list was recorded is refetched from BGG (and re-cached) to learn it.
   def resolveExpansions(id: GameId): Either[Fail, List[GameData]] =
-    resolveWithExpansionIds(id).flatMap { game =>
+    resolveGameHaving(id)(_.expansionIds.isDefined).flatMap { game =>
       game.expansionIds match
         case Some(ids) if ids.nonEmpty => resolveGameIds(ids.distinct)
         case _                         => Right(Nil)
     }
 
-  private def resolveWithExpansionIds(id: GameId): Either[Fail, GameData] =
-    gameCache.loadBatch(List(id)).find(_.expansionIds.isDefined) match
+  // The cached game if it has what the caller needs, else fetched from BGG and re-cached.
+  private def resolveGameHaving(id: GameId)(isComplete: GameData => Boolean): Either[Fail, GameData] =
+    gameCache.loadBatch(List(id)).find(isComplete) match
       case Some(game) => Right(game)
       case None =>
         bggClient.fetchGamesByIds(List(id)).flatMap {
           case game :: _ =>
-            // replace, not save: an entry cached before expansionIds existed must be upgraded
+            // replace, not save: an entry cached before a needed field existed must be upgraded
             gameCache.replace(game, clock())
             syncVector(game)
             Right(game)
@@ -142,7 +151,55 @@ class GameService(
         }
 
   def search(query: String): Either[Fail, List[GameData]] =
-    bggClient.searchGames(query)
+    for
+      candidates <- searchCandidates(query)
+      games <- resolveCandidates(candidates)
+    yield SearchRanking.rank(query, candidates, games)
+
+  private val SearchHitsTtlSeconds = 24L * 3600
+
+  // BGG's search can take longer than one request allows, so its answer is kept for a day. An empty
+  // one isn't: the game may be about to be added.
+  private def searchCandidates(query: String): Either[Fail, List[SearchHit]] =
+    val key = CacheKeys.searchHits(query)
+    requestCache.load[List[SearchHit]](key) match
+      case Some(candidates) => Right(candidates)
+      case None =>
+        bggClient.searchGames(query).map { hits =>
+          val candidates = SearchRanking.candidates(query, hits)
+          if candidates.nonEmpty then requestCache.save(key, candidates, SearchHitsTtlSeconds, clock())
+          candidates
+        }
+
+  private val SearchFetchBatchSize = 20
+
+  // Candidates arrive best match first, so only the first batch has to succeed.
+  private def resolveCandidates(candidates: List[SearchHit]): Either[Fail, List[GameData]] =
+    val (cached, missing) = partitionCached(candidates.map(_.id))
+    missing.grouped(SearchFetchBatchSize).toList match
+      case Nil => Right(cached)
+      case best :: others =>
+        fetchTogether(best, others).map { fetched =>
+          cacheAndSyncAll(fetched)
+          cached ++ fetched
+        }
+
+  // BGG can take many seconds over a batch it hasn't served lately: one after another, batches
+  // could outlast the request.
+  private def fetchTogether(best: List[GameId], others: List[List[GameId]]): Either[Fail, List[GameData]] =
+    supervised:
+      val extras = others.map(ids => forkUnsupervised(fetchWithinLimit(ids)))
+      bggClient.fetchGamesByIds(best).map(_ ++ extras.flatMap(_.join()))
+
+  private def fetchWithinLimit(ids: List[GameId]): List[GameData] =
+    timeoutOption(searchExtrasLimit)(bggClient.fetchGamesByIds(ids)) match
+      case Some(Right(games)) => games
+      case Some(Left(err)) =>
+        logger.warn(s"Search continues without ${ids.size} weaker matches: $err")
+        Nil
+      case None =>
+        logger.info(s"Search continues without ${ids.size} weaker matches: no answer within $searchExtrasLimit")
+        Nil
 
   def resolvePlays(username: String, onMiss: OnCacheMiss = OnCacheMiss.FetchLive): Either[Fail, List[PlayData]] =
     playsCache.load(username) match

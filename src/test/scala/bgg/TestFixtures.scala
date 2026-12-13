@@ -37,7 +37,7 @@ object TestFixtures:
     def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = geeklistResult
     def fetchHotGames(): Either[Fail, List[GameId]] = hotResult
     def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = gamesResult
-    def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+    def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
     def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = playsResult
 
   val testConfig: AppConfig = AppConfig(

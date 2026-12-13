@@ -577,6 +577,18 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       json.hcursor.get[String]("name").toOption shouldBe Some("Catan")
       json.hcursor.keys.map(_.toSet) shouldBe Some(Set("name", "id"))
 
+    "learn the description of a game cached without one when asked for it" in:
+      gameCache.save(testGame(42, "Catan"), Instant.now())
+      val detailed = testGame(42, "Catan").copy(description = Some("Trade wood"), publishers = Some(Nil))
+      val backend = makeBackend(makeEndpoints(stubClient(gamesResult = Right(List(detailed)))))
+      val response = basicRequest
+        .get(uri"http://test/game/42")
+        .header("Bgg-Field-Whitelist", "id,description")
+        .response(asStringAlways)
+        .send(backend)
+
+      parseJson(response.body).flatMap(_.hcursor.get[String]("description")) shouldBe Right("Trade wood")
+
   "GET /game/:id/expansions" should:
     "return the game's expansions sorted by name, honouring the field whitelist" in:
       gameCache.save(testGame(10, "Wingspan").copy(expansionIds = Some(List(GameId(21), GameId(20)))), Instant.now())
@@ -613,6 +625,33 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
         .send(backend)
 
       response.code shouldBe StatusCode.NotFound
+
+  "GET /search/:query" should:
+    def searchFor(whitelist: Option[String]): Json =
+      gameCache.save(
+        testGame(13, "Catan").copy(description = Some("Trade wood"), publishers = Some(Nil)),
+        Instant.now()
+      )
+      val base = stubClient()
+      val client = new BggClient:
+        export base.{fetchCollection, fetchGeeklist, fetchHotGames, fetchPlays, fetchGamesByIds}
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(List(SearchHit(GameId(13), "Catan")))
+      val response = basicRequest
+        .get(uri"http://test/search/catan")
+        .headers(whitelist.map("Bgg-Field-Whitelist" -> _).toMap)
+        .response(asStringAlways)
+        .send(makeBackend(makeEndpoints(client)))
+      parseJson(response.body).toOption.flatMap(_.asArray).flatMap(_.headOption).getOrElse(Json.Null)
+
+    "return only the fields asked for, including the description" in:
+      searchFor(Some("name,description")) shouldBe
+        Json.obj("name" -> Json.fromString("Catan"), "description" -> Json.fromString("Trade wood"))
+
+    "leave out the description unless asked for it" in:
+      val fields = searchFor(None).hcursor.keys.map(_.toSet).getOrElse(Set.empty)
+
+      fields should contain allOf ("id", "name", "stats")
+      fields should not contain "description"
 
   "GET /geeklist/:id" should:
     "return 200 with games on success" in:

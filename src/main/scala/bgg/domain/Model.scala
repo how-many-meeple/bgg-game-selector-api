@@ -41,6 +41,9 @@ enum Coverage:
   // total is None where the full size isn't known yet (plays arrive a page at a time)
   case Partial(loaded: Int, total: Option[Int])
 
+// One BGG search result. The name is the title that matched, which may be an alternate one.
+case class SearchHit(id: GameId, name: String) derives Codec.AsObject
+
 case class CollectionResult(games: List[GameData], lastModifiedByGame: Map[GameId, String]):
   // How many of this collection's expansions expand each base game. Games with none are absent.
   def ownedExpansionCounts: Map[GameId, Int] =
@@ -88,11 +91,19 @@ case class GameData(
     expands: List[GameId] = Nil,
     // For a base game, every expansion BGG lists for it (its outbound boardgameexpansion links).
     // None when unknown: cached before this field existed, so refetch from BGG to learn it.
-    expansionIds: Option[List[GameId]] = None
+    expansionIds: Option[List[GameId]] = None,
+    description: Option[String] = None,
+    // None when unknown: cached before descriptions and publishers were recorded, so refetch
+    // from BGG to learn both.
+    publishers: Option[List[String]] = None
 ):
   def toJson: io.circe.Json = GameData.encoder(this)
+  def hasDetails: Boolean = publishers.isDefined
 
 object GameData:
+  // Long fields, sent only to callers that name them in their field whitelist.
+  val DetailFields: Set[String] = Set("description", "publishers")
+
   given encoder: Encoder[GameData] = Encoder.instance { g =>
     import io.circe.Json
     val suggestions = Json.obj(
@@ -126,7 +137,9 @@ object GameData:
       "image" -> g.image.fold(Json.Null)(Json.fromString),
       "thumbnail" -> g.thumbnail.fold(Json.Null)(Json.fromString),
       "expands" -> Json.fromValues(g.expands.map(Encoder[GameId].apply)),
-      "expansion_ids" -> g.expansionIds.fold(Json.Null)(ids => Json.fromValues(ids.map(Encoder[GameId].apply)))
+      "expansion_ids" -> g.expansionIds.fold(Json.Null)(ids => Json.fromValues(ids.map(Encoder[GameId].apply))),
+      "description" -> g.description.fold(Json.Null)(Json.fromString),
+      "publishers" -> g.publishers.fold(Json.Null)(names => Json.fromValues(names.map(Json.fromString)))
     )
   }
 
@@ -157,6 +170,9 @@ object GameData:
       expands <- c.downField("expands").as[Option[List[GameId]]]
       // Absent (unknown) on games cached before this field existed
       expansionIds <- c.downField("expansion_ids").as[Option[List[GameId]]]
+      // Both absent (unknown) on games cached before these fields existed
+      description <- c.downField("description").as[Option[String]]
+      publishers <- c.downField("publishers").as[Option[List[String]]]
     yield
       val playerSuggestions = suggestedPlayers
         .getOrElse(Map.empty)
@@ -186,7 +202,9 @@ object GameData:
         image,
         thumbnail,
         expands.getOrElse(Nil),
-        expansionIds
+        expansionIds,
+        description,
+        publishers
       )
   }
 
