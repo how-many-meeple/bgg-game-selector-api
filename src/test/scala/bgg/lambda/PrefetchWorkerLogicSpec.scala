@@ -105,7 +105,7 @@ class PrefetchWorkerLogicSpec extends AnyWordSpec with Matchers with BeforeAndAf
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(Nil)
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val logic = makeLogic(client)
@@ -126,7 +126,7 @@ class PrefetchWorkerLogicSpec extends AnyWordSpec with Matchers with BeforeAndAf
         def fetchGeeklist(listId: String): Either[Fail, List[GameId]] = Right(Nil)
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(List(GameId(1)))
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] = Right(games)
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
       val logic = makeLogic(hotClient)
 

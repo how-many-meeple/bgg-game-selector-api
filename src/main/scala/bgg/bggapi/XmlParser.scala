@@ -1,6 +1,6 @@
 package bgg.bggapi
 
-import bgg.domain.{GameData, GameId, PlayData, PlayPlayer, PlayerSuggestion, PlaysPage}
+import bgg.domain.{GameData, GameId, PlayData, PlayPlayer, PlayerSuggestion, PlaysPage, SearchHit}
 
 import scala.util.matching.Regex
 import scala.xml.parsing.XhtmlEntities
@@ -8,6 +8,14 @@ import scala.xml.{Node, NodeSeq}
 
 // Parses BGG XML API v2 /thing responses into GameData
 private[bggapi] object XmlParser:
+
+  def parseSearchHits(xml: scala.xml.Elem): List[SearchHit] =
+    (xml \ "item").toList.flatMap { item =>
+      for
+        id <- (item \ "@id").headOption.flatMap(_.text.toIntOption)
+        name <- (item \ "name" \ "@value").headOption
+      yield SearchHit(GameId(id), name.text)
+    }
 
   def parseThings(xml: scala.xml.Elem): List[GameData] =
     (xml \ "item").toList.flatMap(parseItem)

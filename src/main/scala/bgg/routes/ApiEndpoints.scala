@@ -235,9 +235,11 @@ class ApiEndpoints(
   // GET /search/:query
   val searchEndpoint = baseEndpoint.get
     .in("search" / path[String]("query"))
+    .in(headers)
     .out(jsonBody[List[Json]])
-    .handle { query =>
-      gameService.search(query).map(games => FieldReduction(games, None))
+    .handle { (query, hdrs) =>
+      val filters = HeaderFilters.fromHeaders(hdrs)
+      gameService.search(query).map(FieldReduction(_, filters.fieldWhitelist))
     }
 
   // POST /prefetch

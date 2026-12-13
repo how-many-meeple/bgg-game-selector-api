@@ -165,7 +165,7 @@ Play history for a BGG user, grouped by game. Includes metadata indicating wheth
 
 ### GET /search/:query
 
-Search BGG for games by name (minimum 3 characters).
+Search BGG for games by name (minimum 3 characters). Returns up to 20 games: exact title matches first, then the rest by number of ratings. Filter fields with `Bgg-Field-Whitelist`. BGG's matches are cached for a day. Less likely matches are left out when BGG is slow to return them.
 
 ### POST /prefetch
 

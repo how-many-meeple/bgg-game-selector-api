@@ -12,4 +12,5 @@ object CacheKeys:
 
   def collectionIds(username: String): String = s"collection-ids:${normalize(username)}"
   def collectionDates(username: String): String = s"collection-dates:${normalize(username)}"
+  def searchHits(query: String): String = s"search-hits:${normalize(query)}"
   def geeklistIds(listId: String): String = s"geeklist-ids:${normalize(listId)}"

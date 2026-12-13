@@ -41,6 +41,9 @@ enum Coverage:
   // total is None where the full size isn't known yet (plays arrive a page at a time)
   case Partial(loaded: Int, total: Option[Int])
 
+// One BGG search result. The name is the title that matched, which may be an alternate one.
+case class SearchHit(id: GameId, name: String) derives Codec.AsObject
+
 case class CollectionResult(games: List[GameData], lastModifiedByGame: Map[GameId, String]):
   // How many of this collection's expansions expand each base game. Games with none are absent.
   def ownedExpansionCounts: Map[GameId, Int] =

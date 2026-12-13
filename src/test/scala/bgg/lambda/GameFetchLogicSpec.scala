@@ -42,7 +42,7 @@ class GameFetchLogicSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
           Right(games.filter(g => ids.contains(g.id)))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val logic = makeLogic(client)
@@ -64,7 +64,7 @@ class GameFetchLogicSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
           ids should not contain GameId(1)
           Right(List(testGame(2, "Pandemic")))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val logic = makeLogic(client)
@@ -81,7 +81,7 @@ class GameFetchLogicSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
           Left(Fail.IncorrectInput("BGG error"))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val logic = makeLogic(client)
@@ -98,7 +98,7 @@ class GameFetchLogicSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
           Left(Fail.BggRateLimited("rate limited"))
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val logic = makeLogic(client)
@@ -116,7 +116,7 @@ class GameFetchLogicSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
         def fetchHotGames(): Either[Fail, List[GameId]] = Right(Nil)
         def fetchGamesByIds(ids: List[GameId]): Either[Fail, List[GameData]] =
           fail("Should not be called when all games are cached")
-        def searchGames(query: String): Either[Fail, List[GameData]] = Right(Nil)
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(Nil)
         def fetchPlays(username: String, page: Int): Either[Fail, List[PlayData]] = Right(Nil)
 
       val logic = makeLogic(client)

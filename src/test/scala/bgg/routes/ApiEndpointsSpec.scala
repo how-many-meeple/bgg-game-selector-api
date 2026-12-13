@@ -626,6 +626,33 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
 
       response.code shouldBe StatusCode.NotFound
 
+  "GET /search/:query" should:
+    def searchFor(whitelist: Option[String]): Json =
+      gameCache.save(
+        testGame(13, "Catan").copy(description = Some("Trade wood"), publishers = Some(Nil)),
+        Instant.now()
+      )
+      val base = stubClient()
+      val client = new BggClient:
+        export base.{fetchCollection, fetchGeeklist, fetchHotGames, fetchPlays, fetchGamesByIds}
+        def searchGames(query: String): Either[Fail, List[SearchHit]] = Right(List(SearchHit(GameId(13), "Catan")))
+      val response = basicRequest
+        .get(uri"http://test/search/catan")
+        .headers(whitelist.map("Bgg-Field-Whitelist" -> _).toMap)
+        .response(asStringAlways)
+        .send(makeBackend(makeEndpoints(client)))
+      parseJson(response.body).toOption.flatMap(_.asArray).flatMap(_.headOption).getOrElse(Json.Null)
+
+    "return only the fields asked for, including the description" in:
+      searchFor(Some("name,description")) shouldBe
+        Json.obj("name" -> Json.fromString("Catan"), "description" -> Json.fromString("Trade wood"))
+
+    "leave out the description unless asked for it" in:
+      val fields = searchFor(None).hcursor.keys.map(_.toSet).getOrElse(Set.empty)
+
+      fields should contain allOf ("id", "name", "stats")
+      fields should not contain "description"
+
   "GET /geeklist/:id" should:
     "return 200 with games on success" in:
       val client = stubClient(
