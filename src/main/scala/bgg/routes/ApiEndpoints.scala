@@ -6,6 +6,7 @@ import bgg.cache.{CacheKeys, GameCache}
 import bgg.config.AppConfig
 import bgg.domain.{CollectionResult, Coverage, Fail, GameData, GameFilters, GameId, SourceType}
 import bgg.filter.GameFilter
+import bgg.guides.{GuideLink, GuideStore}
 import bgg.prefetch.{PrefetchRecord, PrefetchStatus, PrefetchStatusStore}
 import bgg.recommendation.{RecommendationEngine, RecommendedGame}
 import bgg.store.VectorStore
@@ -40,13 +41,17 @@ case class RecommendedGameJson(gameId: Int, name: String, similarityScore: Doubl
 
 case class StatusResponse(status: String, sourceType: String, sourceId: String) derives ConfiguredCodec
 
+case class GuideJson(url: String, source: Option[String], detail: Option[String]) derives ConfiguredCodec
+case class GuidesResponse(rulebook: Option[GuideJson], howToPlay: Option[GuideJson]) derives ConfiguredCodec
+
 class ApiEndpoints(
     gameService: GameService,
     gameCache: GameCache,
     vectorStore: VectorStore,
     prefetchStore: PrefetchStatusStore,
     prefetchTrigger: PrefetchTrigger,
-    config: AppConfig
+    config: AppConfig,
+    guideStore: GuideStore
 ) extends StrictLogging:
 
   import ErrorOutput.*
@@ -169,6 +174,24 @@ class ApiEndpoints(
       val filters = HeaderFilters.fromHeaders(hdrs)
       gameService.resolveExpansions(GameId(id)).map(FieldReduction(_, filters.fieldWhitelist))
     }
+
+  // GET /game/:id/guides — its rulebook and a video teaching it, each null until one is published.
+  // Only reads what the crawler stored: asking never starts a search.
+  val gameGuidesEndpoint = baseEndpoint.get
+    .in("game" / path[Int]("id") / "guides")
+    .out(jsonBody[GuidesResponse])
+    .out(header[String]("Cache-Control"))
+    .handle { id =>
+      val record = guideStore.load(GameId(id))
+      val guides = GuidesResponse(
+        rulebook = record.flatMap(_.rulebook).flatMap(publishedGuide),
+        howToPlay = record.flatMap(_.video).flatMap(publishedGuide)
+      )
+      Right((guides, GuidesCacheControl))
+    }
+
+  private def publishedGuide(link: GuideLink): Option[GuideJson] =
+    Option.when(link.status.isPublished)(GuideJson(link.url, link.source, link.detail))
 
   // GET /plays/:username
   val playsEndpoint = baseEndpoint.get
@@ -502,6 +525,7 @@ class ApiEndpoints(
     hotEndpoint,
     gameEndpoint,
     gameExpansionsEndpoint,
+    gameGuidesEndpoint,
     playsEndpoint,
     searchEndpoint,
     prefetchEndpoint,
@@ -519,6 +543,8 @@ object ApiEndpoints:
   val ImmutableCacheControl = "public, max-age=31536000, immutable"
   // 30 days: a game's BGG image can change, so the id -> image mapping isn't immutable
   val GameImageCacheControl = "public, max-age=2592000"
+  // An hour, so a link withdrawn after review soon stops being offered
+  val GuidesCacheControl = "public, max-age=3600"
   // Marking a partial response (see coverageHeaders); browsers need them in
   // Access-Control-Expose-Headers to read them
   val AcceptPartialHeader = "Bgg-Accept-Partial"

@@ -4,6 +4,7 @@ import bgg.TestFixtures.{stubClient, testConfig, testGame}
 import bgg.bggapi.{BggClient, GameService, OnCacheMiss}
 import bgg.cache.{CacheKeys, MemoryGameCache, MemoryPlaysCache, MemoryRequestCache, TestCacheProvider}
 import bgg.domain.*
+import bgg.guides.{GuideLink, GuideRecord, GuideStatus, MemoryGuideStore}
 import bgg.prefetch.{PrefetchStatus, SqlitePrefetchStatusStore}
 import bgg.store.{SqliteVectorStore, StoredVector}
 import bgg.vector.VectorMath
@@ -32,6 +33,7 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
   private var prefetchStore: SqlitePrefetchStatusStore = _
   private var vectorStore: SqliteVectorStore = _
   private var gameCache: MemoryGameCache = _
+  private var guideStore: MemoryGuideStore = _
 
   override def beforeEach(): Unit =
     Files.deleteIfExists(Paths.get(prefetchDb)): Unit
@@ -39,6 +41,7 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
     prefetchStore = SqlitePrefetchStatusStore(prefetchDb)
     vectorStore = SqliteVectorStore(vectorDb)
     gameCache = MemoryGameCache()
+    guideStore = MemoryGuideStore()
 
   override def afterEach(): Unit =
     prefetchStore.close()
@@ -48,7 +51,7 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
 
   private def makeEndpoints(bggClient: BggClient): ApiEndpoints =
     val gameService = GameService(bggClient, TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now())
-    ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, NoOpPrefetchTrigger(), testConfig)
+    ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, NoOpPrefetchTrigger(), testConfig, guideStore)
 
   private def makeBackend(endpoints: ApiEndpoints): Backend[Identity] =
     TapirStubInterpreter(BackendStub(IdentityMonad))
@@ -69,7 +72,7 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
   ): Backend[Identity] =
     val caches = TestCacheProvider(gameCache, vectorStore, requestCache, playsCache)
     val gameService = GameService(bggClient, caches, 50, () => Instant.now())
-    makeBackend(ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, trigger, testConfig))
+    makeBackend(ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, trigger, testConfig, guideStore))
 
   private def get(backend: Backend[Identity], path: String*): Identity[Response[String]] =
     basicRequest
@@ -90,6 +93,36 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
     backgroundBackend(stubClient(), trigger, requestCache)
 
   private val play = PlayData(1, GameId(1), "Catan", "2026-03-01", 1, 60, Nil)
+
+  "GET /game/:id/guides" should:
+    def record(rulebook: GuideStatus, video: GuideStatus): GuideRecord =
+      GuideRecord(
+        GameId(1),
+        "Catan",
+        Some(GuideLink("https://example.com/rules.pdf", rulebook, Some("publisher"), Some("2020"))),
+        Some(GuideLink("https://www.youtube.com/watch?v=aaaaaaaaaaa", video)),
+        Instant.EPOCH,
+        Instant.EPOCH
+      )
+
+    "give the published links, to be cached for an hour" in:
+      guideStore.save(record(GuideStatus.Live, GuideStatus.Pinned))
+      val response = get(makeBackend(makeEndpoints(stubClient())), "game", "1", "guides")
+      response.header("Cache-Control") shouldBe Some("public, max-age=3600")
+      parseJson(response.body) shouldBe parseJson(
+        """{"rulebook": {"url": "https://example.com/rules.pdf", "source": "publisher", "detail": "2020"},
+          | "how_to_play": {"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "source": null, "detail": null}}""".stripMargin
+      )
+
+    "hide links that wait for review or were rejected" in:
+      guideStore.save(record(GuideStatus.Review, GuideStatus.Rejected))
+      val response = get(makeBackend(makeEndpoints(stubClient())), "game", "1", "guides")
+      parseJson(response.body) shouldBe parseJson("""{"rulebook": null, "how_to_play": null}""")
+
+    "answer with nulls for a game never searched" in:
+      val response = get(makeBackend(makeEndpoints(stubClient())), "game", "2", "guides")
+      response.code shouldBe StatusCode.Ok
+      parseJson(response.body) shouldBe parseJson("""{"rulebook": null, "how_to_play": null}""")
 
   "With a background prefetch pipeline" should:
     "queue an uncached collection and answer 202 without loading it" in:
@@ -850,7 +883,7 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
     def makeProxyEndpoints(): ApiEndpoints =
       val client = stubClient()
       val gameService = GameService(client, TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now())
-      ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, NoOpPrefetchTrigger(), testConfig)
+      ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, NoOpPrefetchTrigger(), testConfig, guideStore)
 
     "return 400 for invalid base64 input" in:
       val endpoints = makeProxyEndpoints()

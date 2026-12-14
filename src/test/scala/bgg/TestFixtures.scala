@@ -59,8 +59,10 @@ object TestFixtures:
       dynamoVectorTable = "",
       dynamoPrefetchTable = "",
       dynamoPlaysTable = "",
+      dynamoGuidesTable = "",
       prefetchSqsUrl = "",
       prefetchStateMachineArn = ""
     ),
-    server = ServerConfig(host = "0.0.0.0", port = 8080, allowedOrigins = List("*"))
+    server = ServerConfig(host = "0.0.0.0", port = 8080, allowedOrigins = List("*")),
+    guides = GuidesConfig(anthropicApiKey = "", dailyLimit = 0, trustedHosts = Nil)
   )

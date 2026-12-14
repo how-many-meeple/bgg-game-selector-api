@@ -42,7 +42,21 @@ Parameters:
     Default: ""
     Description: ACM certificate ARN for the custom domain (must be in us-east-1 for CloudFront)
 
+  AnthropicApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: Anthropic API key used to find rulebooks and how-to-play videos. Leave empty to turn that off.
+
+  GuidesDailyLimit:
+    Type: Number
+    Default: 0
+    Description: Most games to search for guides in a day (about 5 to 7 US cents each). 0 turns searching off.
+    MinValue: 0
+    MaxValue: 100
+
 Conditions:
+  CrawlsGuides: !Not [!Equals [!Ref GuidesDailyLimit, 0]]
   HasCustomDomain: !Not [!Equals [!Ref ApiDomainName, ""]]
 
 Globals:
@@ -60,6 +74,7 @@ Globals:
         DYNAMODB_VECTOR_TABLE: !Ref GameVectorsTable
         DYNAMODB_PREFETCH_TABLE: !Ref PrefetchStatusTable
         DYNAMODB_PLAYS_TABLE: !Ref PlaysCacheTable
+        DYNAMODB_GUIDES_TABLE: !Ref GameGuidesTable
         DYNAMODB_REGION: !Ref AWS::Region
         BGG_ACCESS_TOKEN: !Ref BggAccessToken
         BGG_TIMEOUT: '240'
@@ -185,6 +200,27 @@ Resources:
       TimeToLiveSpecification:
         AttributeName: ttl
         Enabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Application
+          Value: bgg-game-selector
+
+  # Rulebook and how-to-play links. Kept when the stack goes: searches cost money, and some links
+  # are chosen by hand.
+  GameGuidesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub ${EnvironmentName}-bgg-game-guides
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: game_id
+          AttributeType: N
+      KeySchema:
+        - AttributeName: game_id
+          KeyType: HASH
       Tags:
         - Key: Environment
           Value: !Ref EnvironmentName
@@ -323,6 +359,44 @@ Resources:
       Tags:
         Environment: !Ref EnvironmentName
 
+  # Looks for rulebooks and videos, a few games at a time. GuidesDailyLimit holds however often it
+  # runs, and a failed run isn't repeated, so a search is never paid for twice.
+  GuideCrawlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${EnvironmentName}-bgg-guide-crawl
+      CodeUri: ./bgg-api-native.zip
+      Handler: bgg.lambda.GuideCrawl
+      Description: Finds rulebooks and how-to-play videos for stored games
+      Timeout: 900
+      Environment:
+        Variables:
+          LAMBDA_HANDLER: GuideCrawl
+          BGG_RETRIES: '3'
+          ANTHROPIC_API_KEY: !Ref AnthropicApiKey
+          GUIDES_DAILY_LIMIT: !Ref GuidesDailyLimit
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref GameCacheTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref GameGuidesTable
+      Events:
+        EveryFourHours:
+          Type: Schedule
+          Properties:
+            Schedule: rate(4 hours)
+            State: !If [CrawlsGuides, ENABLED, DISABLED]
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  GuideCrawlLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${GuideCrawlFunction}
+      RetentionInDays: 30
+
   # EventBridge rule for weekly hot list cache warming
   WeeklyHotListWarmRule:
     Type: AWS::Events::Rule
@@ -379,6 +453,8 @@ Resources:
             TableName: !Ref PrefetchStatusTable
         - DynamoDBCrudPolicy:
             TableName: !Ref PlaysCacheTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref GameGuidesTable
         - Statement:
             - Effect: Allow
               Action: states:StartExecution
@@ -425,6 +501,12 @@ Resources:
           Properties:
             RestApiId: !Ref ApiGateway
             Path: /game/{game_id}/expansions
+            Method: GET
+        GetGameGuides:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApiGateway
+            Path: /game/{game_id}/guides
             Method: GET
         Plays:
           Type: Api

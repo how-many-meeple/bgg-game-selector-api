@@ -20,6 +20,19 @@ private[bggapi] object XmlParser:
   def parseThings(xml: scala.xml.Elem): List[GameData] =
     (xml \ "item").toList.flatMap(parseItem)
 
+  def parseGameWithVideos(xml: scala.xml.Elem): Option[GameWithVideos] =
+    (xml \ "item").headOption.flatMap { item =>
+      parseItem(item).map(GameWithVideos(_, (item \ "videos" \ "video").toList.map(parseVideo)))
+    }
+
+  private def parseVideo(video: Node): BggVideo =
+    BggVideo(
+      title = (video \ "@title").text,
+      category = (video \ "@category").text,
+      language = (video \ "@language").text,
+      url = (video \ "@link").text
+    )
+
   private def parseItem(item: Node): Option[GameData] =
     val idOpt = (item \ "@id").headOption.map(_.text.toInt)
     idOpt.map { id =>

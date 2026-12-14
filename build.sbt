@@ -94,6 +94,8 @@ lazy val root = (project in file("."))
       ".*DynamoDbRequestCache.*",
       ".*DynamoDbCacheProvider.*",
       ".*DynamoDbPrefetchStatusStore.*",
+      ".*DynamoDbGuideStore.*",
+      ".*DynamoDbStoredGames.*",
     ).mkString(";"),
 
     Test / scalacOptions --= Seq("-Wvalue-discard", "-Wnonunit-statement"),

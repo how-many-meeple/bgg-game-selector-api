@@ -2,6 +2,7 @@ package bgg
 
 import bgg.cache.{DynamoDbGameCache, DynamoDbPlaysCache, PlaysTally}
 import bgg.domain.*
+import bgg.guides.{DynamoDbGuideStore, DynamoDbStoredGames, GuideLink, GuideRecord, GuideStatus, StoredGame}
 import bgg.prefetch.{DynamoDbPrefetchStatusStore, PrefetchStatus}
 import bgg.store.{DynamoDbVectorStore, StoredVector}
 import bgg.vector.GameVector
@@ -54,6 +55,8 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
 
     createTable("game-cache", "id", ScalarAttributeType.S)
     createTable("vectors", "game_id", ScalarAttributeType.N)
+    createTable("guides", "game_id", ScalarAttributeType.N)
+    createTable("guide-games", "id", ScalarAttributeType.S)
     createTable("prefetch-status", "id", ScalarAttributeType.S)
     client.createTable(
       CreateTableRequest
@@ -132,6 +135,43 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
 
       val loaded = cache.load(GameId(174430))
       loaded.get.name shouldBe "Gloomhaven"
+
+  "DynamoDbGuideStore" should:
+    "keep every field of a record" in:
+      val store = DynamoDbGuideStore(client, "guides")
+      val record = GuideRecord(
+        GameId(13),
+        "Catan",
+        Some(GuideLink("https://example.com/r.pdf", GuideStatus.Review, Some("publisher"), Some("2020"))),
+        None,
+        Instant.parse("2026-12-14T12:00:00Z"),
+        Instant.parse("2027-12-14T12:00:00Z"),
+        BigDecimal("0.0567")
+      )
+      store.save(record)
+      store.load(GameId(13)) shouldBe Some(record)
+      store.loadAll() should contain(record)
+      store.load(GameId(14)) shouldBe None
+
+    "read a row added by hand with only a link" in:
+      val item = Map(
+        "game_id" -> AttributeValue.fromN("15"),
+        "rulebook_url" -> AttributeValue.fromS("https://example.com/r.pdf"),
+        "rulebook_status" -> AttributeValue.fromS("pinned")
+      )
+      client.putItem(PutItemRequest.builder().tableName("guides").item(item.asJava).build())
+      DynamoDbGuideStore(client, "guides").load(GameId(15)).flatMap(_.rulebook) shouldBe
+        Some(GuideLink("https://example.com/r.pdf", GuideStatus.Pinned))
+
+    "hide a read failure from players, but not from the crawler" in:
+      val missing = DynamoDbGuideStore(client, "no-such-table")
+      missing.load(GameId(1)) shouldBe None
+      a[DynamoDbException] should be thrownBy missing.loadAll()
+
+  "DynamoDbStoredGames" should:
+    "list the cached games" in:
+      DynamoDbGameCache(client, "guide-games").save(testGame, Instant.now())
+      DynamoDbStoredGames(client, "guide-games").all() shouldBe List(StoredGame(GameId(174430), "Gloomhaven", 50000))
 
   "DynamoDbPlaysCache" should:
     def play(id: Int): PlayData = PlayData(id, GameId(1), "Catan", "2025-01-01", 1, 60, Nil)

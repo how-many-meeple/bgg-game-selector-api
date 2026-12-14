@@ -3,6 +3,7 @@ package bgg.lambda
 import bgg.bggapi.BggXmlClient
 import bgg.cache.DynamoDbCacheProvider
 import bgg.config.AppConfig
+import bgg.guides.*
 import bgg.prefetch.DynamoDbPrefetchStatusStore
 import bgg.routes.ApiEndpoints
 import io.circe.generic.auto.*
@@ -32,6 +33,7 @@ object NativeBootstrap:
     case "GameFetch"                       => buildGameFetchRoute()
     case "BatchPreparer"                   => buildBatchPreparerRoute()
     case "StatusUpdater"                   => buildStatusUpdaterRoute()
+    case "GuideCrawl"                      => buildGuideCrawlRoute()
     case _                                 => buildApiRoute()
 
   private val corsHeaders = Map(
@@ -145,6 +147,28 @@ object NativeBootstrap:
     val prefetchStore = DynamoDbPrefetchStatusStore(dynamo, config.aws.dynamoPrefetchTable)
     val logic = StatusUpdaterLogic(prefetchStore)
     eventJson => logic.handle(eventJson)
+
+  private def buildGuideCrawlRoute(): String => String =
+    val config = AppConfig.load()
+    val httpBackend = DefaultSyncBackend()
+    val dynamo = DynamoDbClient
+      .builder()
+      .region(Region.of(config.aws.region))
+      .httpClient(UrlConnectionHttpClient.create())
+      .build()
+    val crawler = GuideCrawler(
+      games = DynamoDbStoredGames(dynamo, config.aws.dynamoGameTable),
+      store = DynamoDbGuideStore(dynamo, config.aws.dynamoGuidesTable),
+      videos = BggXmlClient(config.bgg, httpBackend),
+      finder = ClaudeGuideFinder(config.guides.anthropicApiKey, httpBackend),
+      checker = HttpLinkChecker(httpBackend),
+      judge = GuideJudge(config.guides.trustedHosts),
+      dailyLimit = config.guides.searchesPerDay,
+      clock = () => Instant.now()
+    )
+    val logic = GuideCrawlLogic(crawler)
+    // Started on a schedule: the event says nothing of use
+    _ => logic.handle()
 
   def main(args: Array[String]): Unit =
     System.err.println(s"[bootstrap] Starting handler=$handler")

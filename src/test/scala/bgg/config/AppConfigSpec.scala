@@ -124,3 +124,9 @@ class AppConfigSpec extends AnyWordSpec with Matchers:
       config.server.host shouldBe "0.0.0.0"
       config.server.port shouldBe 8080
       config.server.allowedOrigins shouldBe List("*")
+      config.guides.trustedHosts should contain("boardgamegeek.com")
+
+    "search for no guides unless both a key and a daily limit are set" in:
+      GuidesConfig("", 5, Nil).searchesPerDay shouldBe 0
+      GuidesConfig("key", 0, Nil).searchesPerDay shouldBe 0
+      GuidesConfig("key", 5, Nil).searchesPerDay shouldBe 5

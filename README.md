@@ -86,6 +86,21 @@ v3 adds a vector-based recommendation system:
 3. Cosine similarity scores candidate games against the taste vector
 4. Results are filtered using the same header-based filters as collection endpoints
 
+### Finding guides
+
+The `GuideCrawl` Lambda looks for the rulebook and a how-to-play video of the games in the game cache, most rated first, every four hours. It is **off by default**: it runs only with both an Anthropic API key and a daily limit set.
+
+For each game it takes a video from BGG if one of the newest 15 there is an English lesson, then asks Claude to search the web for whatever is missing (about 5 to 7 US cents a game). A link that doesn't open is dropped. The rest are stored in the `bgg-game-guides` table with a status:
+
+| Status | Published | Meaning |
+|--------|-----------|---------|
+| `live` | yes | A rulebook for this edition on a trusted site (`guides.trustedHosts`), or a video whose title says it teaches the game |
+| `review` | no | Anything less certain: waits for someone to decide |
+| `pinned` | yes | Set by hand: never replaced |
+| `rejected` | no | Set by hand: never offered again |
+
+To review a link, change `rulebook_status` or `video_status` in the table to `pinned` or `rejected`, correcting the matching `_url` if need be. A game is searched again after a year, after four months if no rulebook was found, or after a week if the search failed.
+
 ## API Endpoints
 
 ### GET /health
@@ -156,6 +171,19 @@ Asking a list endpoint for these fields on thousands of games can exceed Lambda'
 ### GET /game/:id/expansions
 
 Every expansion BGG lists for the game, as full game records sorted by name; `[]` when it has none. Filter fields with `Bgg-Field-Whitelist`. Uncached expansions are fetched from BGG in batches of 20, so a large family is slow on first request. A base game cached before `expansion_ids` existed is refetched from BGG and its cache entry replaced. Returns 404 when the game is not found.
+
+### GET /game/:id/guides
+
+Links to the game's rulebook and to a video teaching it, each `null` until one is published:
+
+```json
+{
+  "rulebook": {"url": "https://example.com/rules.pdf", "source": "publisher", "detail": "2nd edition"},
+  "how_to_play": {"url": "https://www.youtube.com/watch?v=...", "source": "Channel", "detail": "How to Play ..."}
+}
+```
+
+A rulebook's `source` is `publisher`, `distributor_or_designer`, `known_rules_host` or `none`, and its `detail` the edition; a video's are its channel and title. Either can be `null`. Asking never starts a search: see [Finding guides](#finding-guides).
 
 ### GET /hot
 
@@ -233,6 +261,8 @@ All config is via environment variables (with defaults in `application.conf`):
 | `VECTOR_MIN_RATINGS` | `100` | Min ratings for vectorization |
 | `AWS_REGION` | `us-east-1` | AWS region |
 | `PREFETCH_STATE_MACHINE_ARN` | *(required in prod)* | Step Functions state machine ARN for prefetch |
+| `ANTHROPIC_API_KEY` | *(empty)* | Anthropic API key for finding guides; empty turns it off |
+| `GUIDES_DAILY_LIMIT` | `0` | Most games to search for guides in a day; `0` turns it off |
 | `SERVER_HOST` | `0.0.0.0` | Server bind host |
 | `SERVER_PORT` | `8080` | Server bind port |
 
@@ -302,6 +332,7 @@ The SAM template provisions:
 - API Lambda (native binary, 512 MB, 30s timeout)
 - Step Functions state machine (STANDARD, orchestrates prefetch)
 - 5 worker Lambdas (CollectionFetch, PlaysFetchPage, GameFetch, BatchPreparer, StatusUpdater)
+- GuideCrawl Lambda (off unless `AnthropicApiKey` and `GuidesDailyLimit` are set)
 - DynamoDB tables (PAY_PER_REQUEST, TTL-enabled)
 - EventBridge rule (weekly hot list warm)
 - CloudWatch alarms for free-tier monitoring
