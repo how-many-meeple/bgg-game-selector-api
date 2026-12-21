@@ -55,6 +55,37 @@ class ClaudeCardWriterSpec extends AnyWordSpec with Matchers:
       val document = entry.downField("params").downField("messages").downArray.downField("content").downArray
       document.downField("source").get[String]("url") shouldBe Right("https://publisher.com/r.pdf")
 
+    "ask for the turn order, rules and symbols, following the rulebook's own reference" in:
+      val api = Api { case _ => ("""{"id": "batch_1"}""", StatusCode.Ok) }
+      api.writer.submit(List(CardRequest(GameId(13), "Catan", "https://publisher.com/r.pdf")))
+      val params = parse(api.requests.head._3).toOption.get.hcursor.downField("requests").downArray.downField("params")
+      val schema = params.downField("output_config").downField("format").downField("schema")
+      schema.get[List[String]]("required").map(_.toSet) shouldBe Right(
+        Set(
+          "edition",
+          "players",
+          "goal",
+          "game_end",
+          "turn_summary",
+          "sequences",
+          "rules",
+          "symbols",
+          "setup",
+          "scoring",
+          "often_forgotten",
+          "uncertain"
+        )
+      )
+      val sequence = schema.downField("properties").downField("sequences").downField("items")
+      sequence.downField("properties").downField("order").get[List[String]]("enum") shouldBe
+        Right(List("in_order", "any_order", "choose"))
+      val system = params.get[String]("system").getOrElse("")
+      system should include("own quick reference")
+      system should include("symbols")
+
+    "read back a card in the new shape" in:
+      parse(testCard.asJson.noSpaces).flatMap(_.as[PlayCard]) shouldBe Right(testCard)
+
     "report an error status as unavailable" in:
       Api { case _ => ("no credit", StatusCode.BadRequest) }.writer.submit(Nil) shouldBe
         Left(CardWriterFailure.Unavailable("HTTP 400: no credit"))

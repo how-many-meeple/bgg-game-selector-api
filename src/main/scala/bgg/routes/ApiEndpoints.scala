@@ -6,7 +6,18 @@ import bgg.cache.{CacheKeys, GameCache}
 import bgg.config.AppConfig
 import bgg.domain.{CollectionResult, Coverage, Fail, GameData, GameFilters, GameId, SourceType}
 import bgg.filter.GameFilter
-import bgg.guides.{CardLine, CardPhase, GuideLink, GuideRecord, GuideStatus, GuideStore, PlayCard, PlayCardState}
+import bgg.guides.{
+  CardEntry,
+  CardLine,
+  CardSequence,
+  CardStep,
+  GuideLink,
+  GuideRecord,
+  GuideStatus,
+  GuideStore,
+  PlayCard,
+  PlayCardState
+}
 import bgg.prefetch.{PrefetchRecord, PrefetchStatus, PrefetchStatusStore}
 import bgg.recommendation.{RecommendationEngine, RecommendedGame}
 import bgg.store.VectorStore
@@ -44,7 +55,9 @@ case class StatusResponse(status: String, sourceType: String, sourceId: String) 
 case class GuideJson(url: String, source: Option[String], detail: Option[String]) derives ConfiguredCodec
 // Derived one level at a time: deriving the card in one go nests past the compiler's inlining limit.
 given Schema[CardLine] = Schema.derived
-given Schema[CardPhase] = Schema.derived
+given Schema[CardStep] = Schema.derived
+given Schema[CardSequence] = Schema.derived
+given Schema[CardEntry] = Schema.derived
 given Schema[PlayCard] = Schema.derived
 case class GuidesResponse(rulebook: Option[GuideJson], howToPlay: Option[GuideJson], playCard: Option[PlayCard])
     derives ConfiguredCodec

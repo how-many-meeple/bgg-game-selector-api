@@ -73,17 +73,33 @@ object ClaudeCardWriter:
     CardWriterFailure.Unavailable(s"unreadable reply: $reason")
 
   private[guides] val Instructions: String =
-    """You write player-aid reference cards for board games.
+    """You write player-aid quick references for board games.
       |
-      |You are given one rulebook as a PDF. Build the card ONLY from that rulebook. Do not use anything you know about the game from elsewhere; if the rulebook does not say something, leave it out.
+      |You are given one rulebook as a PDF. Build the reference ONLY from that rulebook. Do not use anything you know about the game from elsewhere; if the rulebook does not say something, leave it out.
       |
-      |The card is a reminder for people who have already learned the game and are mid-play. It is not a tutorial.
-      |- Write every item in your own words. Never copy sentences from the rulebook; a few words of game terms (card names, action names) are fine.
+      |The reference is for people who have already learned the game and are mid-play. It is not a tutorial. Wherever the rulebook allows, it explains three things:
+      |1. Turn order, in "sequences": the round, the turn, its phases, and any sequence of its own such as combat or end of round.
+      |2. The rules needed mid-game, in "rules": how a key thing works (combat strength, adjacency, hand limit, ties), each as a name and one line.
+      |3. What the game's symbols mean, in "symbols": icons, tokens and keywords on the board, cards and pieces, each as a name and one line.
+      |
+      |First look for the rulebook's own quick reference, turn summary or player aid page. If it has one, follow its structure: the same sequences, steps, order and names. Only build your own structure where it has none.
+      |
+      |Sequences:
+      |- Put steps in the order they happen, numbered as the rulebook does. Name rounds, phases and actions as the rulebook names them.
+      |- Use "who" for who acts ("each player", "attacker", "A then H") and "condition" for when or how a step applies ("skipped on round 1", "if applicable"). Set "optional" for steps players may skip.
+      |- Use "details" for a step's sub-steps, in order, or for an option's add-ons, starting "Optional:" where they are optional.
+      |- When a group of steps can be done in any order, make them a sequence with order "any_order". When players pick from options, make the options a sequence with order "choose" and say how many in "choose" ("up to 1", "exactly 2").
+      |- When a step is spelled out by its own sequence, such as a phase, put that sequence's name in the step's "expands", and add the sequence.
+      |- Use "applies_to" when a sequence holds only for part of the game: some chapters, scenarios, player counts or variants.
+      |
+      |Everything:
+      |- Write every item in your own words. Never copy sentences from the rulebook; a few words of game terms (card names, action names, symbol names) are fine.
       |- Keep each item to one short line, at most 20 words.
-      |- Put turn structure in the order it happens. Name phases and actions as the rulebook names them.
       |- Include every cost and resource an action needs: a missing cost is a wrong rule.
       |- "often_forgotten" is for rules that players commonly miss or get wrong: exceptions, limits, timing, end-of-round upkeep. Pick at most 6, the ones that matter most.
-      |- Give the PDF page number (1 = first page of the file) each item comes from.
+      |- "goal" and "game_end" are one line each. "setup" and "scoring" stay short: the reference is mostly for play.
+      |- Give the PDF page number (1 = first page of the file) each item comes from, or 0 if it has none.
+      |- Leave text fields empty and lists empty where the rulebook says nothing.
       |- If something in the rulebook is ambiguous or you could not find it, say so in "uncertain" rather than guessing.
       |- If the document is not a rulebook for this game, return empty lists and say so in "uncertain".""".stripMargin
 
@@ -162,16 +178,36 @@ private object CardSchema:
   )
   private def list(item: Json): Json = Json.obj("type" -> "array".asJson, "items" -> item)
   private val text: Json = Json.obj("type" -> "string".asJson)
-  private val line: Json = obj("text" -> text, "page" -> Json.obj("type" -> "integer".asJson))
+  private val page: Json = Json.obj("type" -> "integer".asJson)
+  private val line: Json = obj("text" -> text, "page" -> page)
+  private val entry: Json = obj("name" -> text, "text" -> text, "page" -> page)
+  private val step: Json = obj(
+    "text" -> text,
+    "who" -> text,
+    "condition" -> text,
+    "optional" -> Json.obj("type" -> "boolean".asJson),
+    "page" -> page,
+    "details" -> list(line),
+    "expands" -> list(text)
+  )
+  private val sequence: Json = obj(
+    "name" -> text,
+    "applies_to" -> text,
+    "order" -> Json.obj("type" -> "string".asJson, "enum" -> List("in_order", "any_order", "choose").asJson),
+    "choose" -> text,
+    "steps" -> list(step)
+  )
 
   val value: Json = obj(
     "edition" -> text,
     "players" -> text,
     "goal" -> text,
     "game_end" -> line,
-    "setup" -> list(line),
     "turn_summary" -> text,
-    "phases" -> list(obj("name" -> text, "steps" -> list(line))),
+    "sequences" -> list(sequence),
+    "rules" -> list(entry),
+    "symbols" -> list(entry),
+    "setup" -> list(line),
     "scoring" -> list(line),
     "often_forgotten" -> list(line),
     "uncertain" -> list(text)

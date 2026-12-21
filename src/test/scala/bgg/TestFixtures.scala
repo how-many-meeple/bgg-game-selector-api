@@ -11,9 +11,22 @@ object TestFixtures:
     players = "3-4",
     goal = "Reach 10 points.",
     gameEnd = bgg.guides.CardLine("Ends on your turn at 10 points.", 12),
-    setup = List(bgg.guides.CardLine("Each player takes 2 settlements.", 3)),
     turnSummary = "Clockwise; roll, trade, then build.",
-    phases = List(bgg.guides.CardPhase("Roll", List(bgg.guides.CardLine("Roll 2 dice; matching hexes produce.", 5)))),
+    sequences = List(
+      bgg.guides.CardSequence(
+        name = "Turn",
+        appliesTo = "",
+        order = "in_order",
+        choose = "",
+        steps = List(
+          bgg.guides.CardStep("Roll 2 dice; matching hexes produce.", "active player", "", false, 5, Nil, Nil),
+          bgg.guides.CardStep("Trade and build", "", "in any order", false, 7, Nil, List("Build"))
+        )
+      )
+    ),
+    rules = List(bgg.guides.CardEntry("Robber", "Blocks its hex from producing.", 6)),
+    symbols = List(bgg.guides.CardEntry("Harbour", "Trade at the shown rate.", 9)),
+    setup = List(bgg.guides.CardLine("Each player takes 2 settlements.", 3)),
     scoring = List(bgg.guides.CardLine("Settlement 1, city 2.", 11)),
     oftenForgotten = List(bgg.guides.CardLine("On a 7, discard half of over 7 cards.", 6)),
     uncertain = Nil

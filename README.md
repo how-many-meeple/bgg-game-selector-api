@@ -111,7 +111,7 @@ To review a link, change `rulebook_status` or `video_status` in the table to `li
 
 ### Play cards
 
-The same Lambda can also make a **play card** from a published rulebook: a short reminder of the goal, setup, turn phases, scoring and rules people often forget, each line with the rulebook page it comes from. It makes up to 5 cards a day (`PLAY_CARDS_DAILY_LIMIT`, template parameter `PlayCardsDailyLimit`; `0` turns it off), with the same stored key.
+The same Lambda can also make a **play card** from a published rulebook: a quick reference for people who know the game. Wherever the rulebook allows, it explains the turn order (named sequences of steps, with who acts, conditions, options to choose from and steps done in any order), the rules needed mid-game, and what the game's symbols mean, plus the goal, game end, rules people often forget, and brief setup and scoring. Each line gives the rulebook page it comes from. Claude follows the rulebook's own quick reference when it has one. It makes up to 5 cards a day (`PLAY_CARDS_DAILY_LIMIT`, template parameter `PlayCardsDailyLimit`; `0` turns it off), with the same stored key.
 
 Each run first collects the cards of batches that have finished, then sends one [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) request for games whose published rulebook is a PDF and has no card yet. Claude Opus 5.5 reads the PDF from its address, at the batch discount: about 5 to 25 US cents a card, depending on the rulebook's length. A batch can take up to a day.
 
