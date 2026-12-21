@@ -127,6 +127,11 @@ class AppConfigSpec extends AnyWordSpec with Matchers:
       config.guides.trustedHosts should contain("boardgamegeek.com")
 
     "search for no guides unless both a key and a daily limit are set" in:
-      GuidesConfig("", 5, Nil).searchesPerDay shouldBe 0
-      GuidesConfig("key", 0, Nil).searchesPerDay shouldBe 0
-      GuidesConfig("key", 5, Nil).searchesPerDay shouldBe 5
+      GuidesConfig("", 5, 0, Nil).searchesPerDay shouldBe 0
+      GuidesConfig("key", 0, 0, Nil).searchesPerDay shouldBe 0
+      GuidesConfig("key", 5, 0, Nil).searchesPerDay shouldBe 5
+
+    "make no play cards unless both a key and a card limit are set" in:
+      GuidesConfig("", 0, 5, Nil).cardsPerDay shouldBe 0
+      GuidesConfig("key", 5, 0, Nil).cardsPerDay shouldBe 0
+      GuidesConfig("key", 0, 5, Nil).cardsPerDay shouldBe 5

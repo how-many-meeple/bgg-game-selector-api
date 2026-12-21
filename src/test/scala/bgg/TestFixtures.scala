@@ -6,6 +6,19 @@ import bgg.domain.*
 
 object TestFixtures:
 
+  val testCard: bgg.guides.PlayCard = bgg.guides.PlayCard(
+    edition = "2nd edition",
+    players = "3-4",
+    goal = "Reach 10 points.",
+    gameEnd = bgg.guides.CardLine("Ends on your turn at 10 points.", 12),
+    setup = List(bgg.guides.CardLine("Each player takes 2 settlements.", 3)),
+    turnSummary = "Clockwise; roll, trade, then build.",
+    phases = List(bgg.guides.CardPhase("Roll", List(bgg.guides.CardLine("Roll 2 dice; matching hexes produce.", 5)))),
+    scoring = List(bgg.guides.CardLine("Settlement 1, city 2.", 11)),
+    oftenForgotten = List(bgg.guides.CardLine("On a 7, discard half of over 7 cards.", 6)),
+    uncertain = Nil
+  )
+
   def testGame(id: Int, name: String): GameData = GameData(
     id = GameId(id),
     name = name,
@@ -64,5 +77,5 @@ object TestFixtures:
       prefetchStateMachineArn = ""
     ),
     server = ServerConfig(host = "0.0.0.0", port = 8080, allowedOrigins = List("*")),
-    guides = GuidesConfig(anthropicApiKey = "", dailyLimit = 0, trustedHosts = Nil)
+    guides = GuidesConfig(anthropicApiKey = "", dailyLimit = 0, cardsDailyLimit = 0, trustedHosts = Nil)
   )

@@ -1,10 +1,10 @@
 package bgg.routes
 
-import bgg.TestFixtures.{stubClient, testConfig, testGame}
+import bgg.TestFixtures.{stubClient, testCard, testConfig, testGame}
 import bgg.bggapi.{BggClient, GameService, OnCacheMiss}
 import bgg.cache.{CacheKeys, MemoryGameCache, MemoryPlaysCache, MemoryRequestCache, TestCacheProvider}
 import bgg.domain.*
-import bgg.guides.{GuideLink, GuideRecord, GuideStatus, MemoryGuideStore}
+import bgg.guides.{GuideLink, GuideRecord, GuideStatus, MemoryGuideStore, PlayCardState}
 import bgg.prefetch.{PrefetchStatus, SqlitePrefetchStatusStore}
 import bgg.store.{SqliteVectorStore, StoredVector}
 import bgg.vector.VectorMath
@@ -111,18 +111,38 @@ class ApiEndpointsSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach
       response.header("Cache-Control") shouldBe Some("public, max-age=3600")
       parseJson(response.body) shouldBe parseJson(
         """{"rulebook": {"url": "https://example.com/rules.pdf", "source": "publisher", "detail": "2020"},
-          | "how_to_play": {"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "source": null, "detail": null}}""".stripMargin
+          | "how_to_play": {"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "source": null, "detail": null},
+          | "play_card": null}""".stripMargin
       )
 
     "hide links that wait for review or were rejected" in:
       guideStore.save(record(GuideStatus.Review, GuideStatus.Rejected))
       val response = get(makeBackend(makeEndpoints(stubClient())), "game", "1", "guides")
-      parseJson(response.body) shouldBe parseJson("""{"rulebook": null, "how_to_play": null}""")
+      parseJson(response.body) shouldBe parseJson("""{"rulebook": null, "how_to_play": null, "play_card": null}""")
 
     "answer with nulls for a game never searched" in:
       val response = get(makeBackend(makeEndpoints(stubClient())), "game", "2", "guides")
       response.code shouldBe StatusCode.Ok
-      parseJson(response.body) shouldBe parseJson("""{"rulebook": null, "how_to_play": null}""")
+      parseJson(response.body) shouldBe parseJson("""{"rulebook": null, "how_to_play": null, "play_card": null}""")
+
+    "give a published card made from the published rulebook, or pinned" in:
+      def cardShown(rulebook: GuideStatus, cardStatus: GuideStatus, madeFrom: String): Boolean =
+        val made = PlayCardState.Made(madeFrom, Instant.EPOCH, testCard, cardStatus, 0)
+        guideStore.save(record(rulebook, GuideStatus.Live).copy(playCard = Some(made)))
+        val body = parseJson(get(makeBackend(makeEndpoints(stubClient())), "game", "1", "guides").body).toOption.get
+        !body.hcursor.downField("play_card").focus.exists(_.isNull)
+      val rules = "https://example.com/rules.pdf"
+      cardShown(GuideStatus.Live, GuideStatus.Live, rules) shouldBe true
+      cardShown(GuideStatus.Live, GuideStatus.Review, rules) shouldBe false
+      cardShown(GuideStatus.Live, GuideStatus.Live, "https://example.com/old.pdf") shouldBe false
+      cardShown(GuideStatus.Live, GuideStatus.Pinned, "https://example.com/old.pdf") shouldBe true
+      cardShown(GuideStatus.Review, GuideStatus.Pinned, rules) shouldBe false
+
+    "write the card in snake case" in:
+      val made = PlayCardState.Made("https://example.com/rules.pdf", Instant.EPOCH, testCard, GuideStatus.Live, 0)
+      guideStore.save(record(GuideStatus.Live, GuideStatus.Live).copy(playCard = Some(made)))
+      val body = parseJson(get(makeBackend(makeEndpoints(stubClient())), "game", "1", "guides").body).toOption.get
+      body.hcursor.downField("play_card").downField("game_end").get[Int]("page") shouldBe Right(12)
 
   "With a background prefetch pipeline" should:
     "queue an uncached collection and answer 202 without loading it" in:

@@ -55,8 +55,17 @@ Parameters:
     MinValue: 0
     MaxValue: 100
 
+  PlayCardsDailyLimit:
+    Type: Number
+    Default: 0
+    Description: Most play cards to ask for in a day, from published rulebooks (about 5 to 25 US cents each). 0 turns cards off.
+    MinValue: 0
+    MaxValue: 100
+
 Conditions:
-  CrawlsGuides: !Not [!Equals [!Ref GuidesDailyLimit, 0]]
+  CrawlsGuides: !Or
+    - !Not [!Equals [!Ref GuidesDailyLimit, 0]]
+    - !Not [!Equals [!Ref PlayCardsDailyLimit, 0]]
   HasCustomDomain: !Not [!Equals [!Ref ApiDomainName, ""]]
 
 Globals:
@@ -367,7 +376,7 @@ Resources:
       FunctionName: !Sub ${EnvironmentName}-bgg-guide-crawl
       CodeUri: ./bgg-api-native.zip
       Handler: bgg.lambda.GuideCrawl
-      Description: Finds rulebooks and how-to-play videos for stored games
+      Description: Finds rulebooks and how-to-play videos for stored games, and makes play cards from the rulebooks
       Timeout: 900
       Environment:
         Variables:
@@ -375,6 +384,7 @@ Resources:
           BGG_RETRIES: '3'
           ANTHROPIC_API_KEY: !Ref AnthropicApiKey
           GUIDES_DAILY_LIMIT: !Ref GuidesDailyLimit
+          PLAY_CARDS_DAILY_LIMIT: !Ref PlayCardsDailyLimit
       EventInvokeConfig:
         MaximumRetryAttempts: 0
       Policies:

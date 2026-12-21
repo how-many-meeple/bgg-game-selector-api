@@ -24,4 +24,12 @@ class GuideCrawlLogicSpec extends AnyWordSpec with Matchers:
         dailyLimit = 5,
         () => Instant.EPOCH
       )
-      GuideCrawlLogic(crawler).handle() shouldBe """{"searched":0,"published":0,"forReview":0,"costUsd":0}"""
+      val cards = PlayCardMaker(
+        MemoryGuideStore(),
+        ClaudeCardWriter("key", SyncBackendStub),
+        HttpLinkChecker(SyncBackendStub),
+        dailyLimit = 5,
+        () => Instant.EPOCH
+      )
+      GuideCrawlLogic(cards, crawler).handle() shouldBe
+        """{"searched":0,"published":0,"forReview":0,"costUsd":0,"cardsCollected":0,"cardsRequested":0,"cardsCostUsd":0}"""

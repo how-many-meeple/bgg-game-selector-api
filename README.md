@@ -101,6 +101,14 @@ For each game it takes a video from BGG if one of the newest 15 there is an Engl
 
 To review a link, change `rulebook_status` or `video_status` in the table to `pinned` or `rejected`, correcting the matching `_url` if need be. A game is searched again after a year, after four months if no rulebook was found, or after a week if the search failed.
 
+### Play cards
+
+The same Lambda can also make a **play card** from a published rulebook: a short reminder of the goal, setup, turn phases, scoring and rules people often forget, each line with the rulebook page it comes from. It is **off by default**: it runs only with an Anthropic API key and `PLAY_CARDS_DAILY_LIMIT` (template parameter `PlayCardsDailyLimit`) above 0.
+
+Each run first collects the cards of batches that have finished, then sends one [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) request for games whose published rulebook is a PDF and has no card yet. Claude Opus 5.5 reads the PDF from its address, at the batch discount: about 5 to 25 US cents a card, depending on the rulebook's length. A batch can take up to a day.
+
+A new card waits for review: set `card_status` to `live` or `pinned` to publish it, or `rejected` to keep it back. A published card is only shown beside the rulebook it was made from (`card_rulebook_url`), and a new card is made when the published rulebook changes, unless the old one is `pinned`. A card that failed (`card_state` `failed`, with `card_reason`) is tried again after 30 days. `card_json` holds the card itself and can be corrected by hand.
+
 ## API Endpoints
 
 ### GET /health
@@ -174,12 +182,20 @@ Every expansion BGG lists for the game, as full game records sorted by name; `[]
 
 ### GET /game/:id/guides
 
-Links to the game's rulebook and to a video teaching it, each `null` until one is published:
+Links to the game's rulebook and to a video teaching it, and a [play card](#play-cards) made from the rulebook, each `null` until one is published:
 
 ```json
 {
   "rulebook": {"url": "https://example.com/rules.pdf", "source": "publisher", "detail": "2nd edition"},
-  "how_to_play": {"url": "https://www.youtube.com/watch?v=...", "source": "Channel", "detail": "How to Play ..."}
+  "how_to_play": {"url": "https://www.youtube.com/watch?v=...", "source": "Channel", "detail": "How to Play ..."},
+  "play_card": {
+    "edition": "2nd edition", "players": "2-4", "goal": "...",
+    "game_end": {"text": "...", "page": 12},
+    "setup": [{"text": "...", "page": 3}],
+    "turn_summary": "...",
+    "phases": [{"name": "Action phase", "steps": [{"text": "...", "page": 8}]}],
+    "scoring": [...], "often_forgotten": [...], "uncertain": ["..."]
+  }
 }
 ```
 

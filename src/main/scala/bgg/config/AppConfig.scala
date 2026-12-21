@@ -54,9 +54,11 @@ case class ServerConfig(
 case class GuidesConfig(
     anthropicApiKey: String,
     dailyLimit: Int,
+    cardsDailyLimit: Int,
     trustedHosts: List[String]
 ):
   def searchesPerDay: Int = if anthropicApiKey.isEmpty then 0 else dailyLimit
+  def cardsPerDay: Int = if anthropicApiKey.isEmpty then 0 else cardsDailyLimit
 
 object AppConfig:
   def load(): AppConfig =
@@ -109,6 +111,7 @@ object AppConfig:
     val guides = GuidesConfig(
       anthropicApiKey = c.getString("guides.anthropicApiKey"),
       dailyLimit = c.getInt("guides.dailyLimit"),
+      cardsDailyLimit = c.getInt("guides.cardsDailyLimit"),
       trustedHosts = c.getStringList("guides.trustedHosts").asScala.toList
     )
 

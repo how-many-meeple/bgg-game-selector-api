@@ -156,17 +156,26 @@ object NativeBootstrap:
       .region(Region.of(config.aws.region))
       .httpClient(UrlConnectionHttpClient.create())
       .build()
+    val store = DynamoDbGuideStore(dynamo, config.aws.dynamoGuidesTable)
+    val checker = HttpLinkChecker(httpBackend)
+    val cards = PlayCardMaker(
+      store = store,
+      writer = ClaudeCardWriter(config.guides.anthropicApiKey, httpBackend),
+      probe = checker,
+      dailyLimit = config.guides.cardsPerDay,
+      clock = () => Instant.now()
+    )
     val crawler = GuideCrawler(
       games = DynamoDbStoredGames(dynamo, config.aws.dynamoGameTable),
-      store = DynamoDbGuideStore(dynamo, config.aws.dynamoGuidesTable),
+      store = store,
       videos = BggXmlClient(config.bgg, httpBackend),
       finder = ClaudeGuideFinder(config.guides.anthropicApiKey, httpBackend),
-      checker = HttpLinkChecker(httpBackend),
+      checker = checker,
       judge = GuideJudge(config.guides.trustedHosts),
       dailyLimit = config.guides.searchesPerDay,
       clock = () => Instant.now()
     )
-    val logic = GuideCrawlLogic(crawler)
+    val logic = GuideCrawlLogic(cards, crawler)
     // Started on a schedule: the event says nothing of use
     _ => logic.handle()
 

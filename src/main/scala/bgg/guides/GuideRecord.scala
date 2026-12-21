@@ -38,6 +38,8 @@ case class GuideLink(url: String, status: GuideStatus, source: Option[String] = 
   *   when the crawler may search again
   * @param costUsd
   *   estimated cost of the last search
+  * @param playCard
+  *   the reminder card made from the rulebook, kept apart from searches: it has its own limit and costs
   */
 case class GuideRecord(
     gameId: GameId,
@@ -46,5 +48,6 @@ case class GuideRecord(
     video: Option[GuideLink],
     searchedAt: Instant,
     nextSearchAt: Instant,
-    costUsd: BigDecimal = 0
+    costUsd: BigDecimal = 0,
+    playCard: Option[PlayCardState] = None
 )

@@ -18,6 +18,24 @@ class HttpLinkCheckerSpec extends AnyWordSpec with Matchers:
   private def checkVideo(body: String, code: StatusCode = StatusCode.Ok): LinkCheck =
     HttpLinkChecker(SyncBackendStub.whenAnyRequest.thenRespondAdjust(body, code)).check("https://youtu.be/aaaaaaaaaaa")
 
+  "A rulebook" should:
+    def probe(body: String, code: StatusCode = StatusCode.Ok): PdfCheck =
+      HttpLinkChecker(SyncBackendStub.whenAnyRequest.thenRespondAdjust(body, code)).probe("https://example.com/r")
+
+    "be a PDF only when it starts like one" in:
+      probe("%PDF-1.7 ...") shouldBe PdfCheck.IsPdf
+      probe("<!DOCTYPE html>") shouldBe PdfCheck.NotPdf
+      probe("%PDF-1.7", StatusCode.NotFound) shouldBe PdfCheck.NotPdf
+
+    "be checked at the end of its redirects, and only at public addresses" in:
+      val redirected = HttpLinkChecker(SyncBackendStub.whenRequestMatchesPartial {
+        case r if r.uri.toString == "https://example.com/a" =>
+          ResponseStub.adjust("", StatusCode.Found, List(Header("Location", "/b.pdf")))
+        case r if r.uri.toString == "https://example.com/b.pdf" => ResponseStub.adjust("%PDF-1.4")
+      })
+      redirected.probe("https://example.com/a") shouldBe PdfCheck.IsPdf
+      redirected.probe("http://127.0.0.1/r.pdf") shouldBe PdfCheck.NotPdf
+
   "A page" should:
     "open, be blocked or be broken by its status" in:
       def check(code: StatusCode): LinkCheck =

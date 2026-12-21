@@ -2,7 +2,17 @@ package bgg
 
 import bgg.cache.{DynamoDbGameCache, DynamoDbPlaysCache, PlaysTally}
 import bgg.domain.*
-import bgg.guides.{DynamoDbGuideStore, DynamoDbStoredGames, GuideLink, GuideRecord, GuideStatus, StoredGame}
+import bgg.TestFixtures.testCard
+import bgg.guides.{
+  BatchId,
+  DynamoDbGuideStore,
+  DynamoDbStoredGames,
+  GuideLink,
+  GuideRecord,
+  GuideStatus,
+  PlayCardState,
+  StoredGame
+}
 import bgg.prefetch.{DynamoDbPrefetchStatusStore, PrefetchStatus}
 import bgg.store.{DynamoDbVectorStore, StoredVector}
 import bgg.vector.GameVector
@@ -152,6 +162,20 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
       store.load(GameId(13)) shouldBe Some(record)
       store.loadAll() should contain(record)
       store.load(GameId(14)) shouldBe None
+
+    "keep a play card in each of its states" in:
+      val store = DynamoDbGuideStore(client, "guides")
+      val asked = Instant.parse("2026-12-15T12:00:00Z")
+      val rules = "https://example.com/r.pdf"
+      List(
+        PlayCardState.Requested(rules, asked, BatchId("batch_1")),
+        PlayCardState.Made(rules, asked, testCard, GuideStatus.Review, BigDecimal("0.0812")),
+        PlayCardState.Failed(rules, asked, "not a PDF", 0)
+      ).foreach { state =>
+        val record = GuideRecord(GameId(16), "Catan", None, None, asked, asked, playCard = Some(state))
+        store.save(record)
+        store.load(GameId(16)) shouldBe Some(record)
+      }
 
     "read a row added by hand with only a link" in:
       val item = Map(
