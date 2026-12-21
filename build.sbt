@@ -41,6 +41,7 @@ lazy val root = (project in file("."))
       "software.amazon.awssdk"       % "dynamodb"                 % "2.46.11",
       "software.amazon.awssdk"       % "sqs"                      % "2.46.11",
       "software.amazon.awssdk"       % "sfn"                      % "2.46.11",
+      "software.amazon.awssdk"       % "secretsmanager"           % "2.46.11",
       "software.amazon.awssdk"       % "url-connection-client"    % "2.46.11",
       // SQLite (local dev / tests)
       "org.xerial"                   % "sqlite-jdbc"              % "3.45.1.0",

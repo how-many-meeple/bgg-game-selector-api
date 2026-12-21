@@ -50,12 +50,14 @@ case class ServerConfig(
 )
 
 // Finding rulebooks and videos. Searches cost money, so nothing is searched unless both a key and
-// a daily limit are set.
+// a daily limit are set. A deployed key is read from the Secrets Manager secret anthropicKeySecretId
+// names (see bgg.guides.AnthropicKey); anthropicApiKey is for local runs.
 case class GuidesConfig(
     anthropicApiKey: String,
     dailyLimit: Int,
     cardsDailyLimit: Int,
-    trustedHosts: List[String]
+    trustedHosts: List[String],
+    anthropicKeySecretId: String = ""
 ):
   def searchesPerDay: Int = if anthropicApiKey.isEmpty then 0 else dailyLimit
   def cardsPerDay: Int = if anthropicApiKey.isEmpty then 0 else cardsDailyLimit
@@ -112,7 +114,8 @@ object AppConfig:
       anthropicApiKey = c.getString("guides.anthropicApiKey"),
       dailyLimit = c.getInt("guides.dailyLimit"),
       cardsDailyLimit = c.getInt("guides.cardsDailyLimit"),
-      trustedHosts = c.getStringList("guides.trustedHosts").asScala.toList
+      trustedHosts = c.getStringList("guides.trustedHosts").asScala.toList,
+      anthropicKeySecretId = c.getString("guides.anthropicKeySecretId")
     )
 
     AppConfig(bgg, cache, aws, server, guides)

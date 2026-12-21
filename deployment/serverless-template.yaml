@@ -42,22 +42,16 @@ Parameters:
     Default: ""
     Description: ACM certificate ARN for the custom domain (must be in us-east-1 for CloudFront)
 
-  AnthropicApiKey:
-    Type: String
-    NoEcho: true
-    Default: ""
-    Description: Anthropic API key used to find rulebooks and how-to-play videos. Leave empty to turn that off.
-
   GuidesDailyLimit:
     Type: Number
-    Default: 0
+    Default: 5
     Description: Most games to search for guides in a day (about 5 to 7 US cents each). 0 turns searching off.
     MinValue: 0
     MaxValue: 100
 
   PlayCardsDailyLimit:
     Type: Number
-    Default: 0
+    Default: 5
     Description: Most play cards to ask for in a day, from published rulebooks (about 5 to 25 US cents each). 0 turns cards off.
     MinValue: 0
     MaxValue: 100
@@ -382,7 +376,7 @@ Resources:
         Variables:
           LAMBDA_HANDLER: GuideCrawl
           BGG_RETRIES: '3'
-          ANTHROPIC_API_KEY: !Ref AnthropicApiKey
+          ANTHROPIC_KEY_SECRET_ID: !Ref AnthropicKeySecret
           GUIDES_DAILY_LIMIT: !Ref GuidesDailyLimit
           PLAY_CARDS_DAILY_LIMIT: !Ref PlayCardsDailyLimit
       EventInvokeConfig:
@@ -392,6 +386,10 @@ Resources:
             TableName: !Ref GameCacheTable
         - DynamoDBCrudPolicy:
             TableName: !Ref GameGuidesTable
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref AnthropicKeySecret
       Events:
         EveryFourHours:
           Type: Schedule
@@ -400,6 +398,21 @@ Resources:
             State: !If [CrawlsGuides, ENABLED, DISABLED]
       Tags:
         Environment: !Ref EnvironmentName
+
+  # The crawler's Anthropic key. The stack makes the secret empty and never sets or reads its value;
+  # put the key in once with:
+  #   aws secretsmanager put-secret-value --secret-id <env>/anthropic-api-key --secret-string <key>
+  # Until then the crawler finds no key and does nothing. Kept if the stack is deleted.
+  AnthropicKeySecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub ${EnvironmentName}/anthropic-api-key
+      Description: Anthropic API key for the guide crawler (rulebooks, how-to-play videos, play cards)
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
 
   GuideCrawlLogGroup:
     Type: AWS::Logs::LogGroup

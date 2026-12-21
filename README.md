@@ -88,7 +88,15 @@ v3 adds a vector-based recommendation system:
 
 ### Finding guides
 
-The `GuideCrawl` Lambda looks for the rulebook and a how-to-play video of the games in the game cache, most rated first, every four hours. It is **off by default**: it runs only with both an Anthropic API key and a daily limit set.
+The `GuideCrawl` Lambda looks for the rulebook and a how-to-play video of the games in the game cache, most rated first, every four hours. It searches up to 5 games a day (template parameter `GuidesDailyLimit`; `0` turns it off), and only once its Anthropic API key is stored.
+
+The key lives in Secrets Manager, in the secret `<env>/anthropic-api-key` that the stack makes empty. The crawler reads it each time it starts, so the key never appears in the template, the deploy command or the function's settings. Store it once:
+
+```bash
+aws secretsmanager put-secret-value --secret-id production/anthropic-api-key --secret-string <key>
+```
+
+Until then, or if the secret can't be read, the crawler logs that it has no key and does nothing. The secret is kept if the stack is deleted.
 
 For each game it takes a video from BGG if one of the newest 15 there is an English lesson, then asks Claude to search the web for whatever is missing (about 5 to 7 US cents a game). A link that doesn't open is dropped. The rest are stored in the `bgg-game-guides` table with a status:
 
@@ -103,7 +111,7 @@ To review a link, change `rulebook_status` or `video_status` in the table to `pi
 
 ### Play cards
 
-The same Lambda can also make a **play card** from a published rulebook: a short reminder of the goal, setup, turn phases, scoring and rules people often forget, each line with the rulebook page it comes from. It is **off by default**: it runs only with an Anthropic API key and `PLAY_CARDS_DAILY_LIMIT` (template parameter `PlayCardsDailyLimit`) above 0.
+The same Lambda can also make a **play card** from a published rulebook: a short reminder of the goal, setup, turn phases, scoring and rules people often forget, each line with the rulebook page it comes from. It makes up to 5 cards a day (`PLAY_CARDS_DAILY_LIMIT`, template parameter `PlayCardsDailyLimit`; `0` turns it off), with the same stored key.
 
 Each run first collects the cards of batches that have finished, then sends one [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) request for games whose published rulebook is a PDF and has no card yet. Claude Opus 5.5 reads the PDF from its address, at the batch discount: about 5 to 25 US cents a card, depending on the rulebook's length. A batch can take up to a day.
 
@@ -277,8 +285,10 @@ All config is via environment variables (with defaults in `application.conf`):
 | `VECTOR_MIN_RATINGS` | `100` | Min ratings for vectorization |
 | `AWS_REGION` | `us-east-1` | AWS region |
 | `PREFETCH_STATE_MACHINE_ARN` | *(required in prod)* | Step Functions state machine ARN for prefetch |
-| `ANTHROPIC_API_KEY` | *(empty)* | Anthropic API key for finding guides; empty turns it off |
-| `GUIDES_DAILY_LIMIT` | `0` | Most games to search for guides in a day; `0` turns it off |
+| `ANTHROPIC_API_KEY` | *(empty)* | Anthropic API key for local runs; wins over the secret |
+| `ANTHROPIC_KEY_SECRET_ID` | *(empty)* | Secrets Manager secret holding the key, read when `ANTHROPIC_API_KEY` is empty |
+| `GUIDES_DAILY_LIMIT` | `0` | Most games to search for guides in a day; `0` turns it off (the template sets 5) |
+| `PLAY_CARDS_DAILY_LIMIT` | `0` | Most play cards to ask for in a day; `0` turns them off (the template sets 5) |
 | `SERVER_HOST` | `0.0.0.0` | Server bind host |
 | `SERVER_PORT` | `8080` | Server bind port |
 
@@ -348,7 +358,8 @@ The SAM template provisions:
 - API Lambda (native binary, 512 MB, 30s timeout)
 - Step Functions state machine (STANDARD, orchestrates prefetch)
 - 5 worker Lambdas (CollectionFetch, PlaysFetchPage, GameFetch, BatchPreparer, StatusUpdater)
-- GuideCrawl Lambda (off unless `AnthropicApiKey` and `GuidesDailyLimit` are set)
+- GuideCrawl Lambda (5 guide searches and 5 play cards a day; idle until the Anthropic key is stored)
+- Secrets Manager secret `<env>/anthropic-api-key` (made empty, kept on stack delete)
 - DynamoDB tables (PAY_PER_REQUEST, TTL-enabled)
 - EventBridge rule (weekly hot list warm)
 - CloudWatch alarms for free-tier monitoring
