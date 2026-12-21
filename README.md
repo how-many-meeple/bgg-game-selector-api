@@ -98,16 +98,16 @@ aws secretsmanager put-secret-value --secret-id production/anthropic-api-key --s
 
 Until then, or if the secret can't be read, the crawler logs that it has no key and does nothing. The secret is kept if the stack is deleted.
 
-For each game it takes a video from BGG if one of the newest 15 there is an English lesson, then asks Claude to search the web for whatever is missing (about 5 to 7 US cents a game). A link that doesn't open is dropped. The rest are stored in the `bgg-game-guides` table with a status:
+For each game it takes a video from BGG if one of the newest 15 there is an English lesson, then asks Claude to search the web for whatever is missing (about 5 to 7 US cents a game). A link that doesn't open is dropped. The rest are stored in the `bgg-game-guides` table, and **every one waits for review** before players see it. The crawler records whether it was sure of each link (`*_confident`): a rulebook for this edition on a trusted site (`guides.trustedHosts`), or a video whose title says it teaches the game. With `GUIDES_AUTO_PUBLISH` (template parameter `GuidesAutoPublish`) set to `true`, links it is sure of are published at once instead.
 
 | Status | Published | Meaning |
 |--------|-----------|---------|
-| `live` | yes | A rulebook for this edition on a trusted site (`guides.trustedHosts`), or a video whose title says it teaches the game |
-| `review` | no | Anything less certain: waits for someone to decide |
+| `live` | yes | Approved by a person, or published by the crawler with auto-publishing on |
+| `review` | no | Waits for someone to decide |
 | `pinned` | yes | Set by hand: never replaced |
 | `rejected` | no | Set by hand: never offered again |
 
-To review a link, change `rulebook_status` or `video_status` in the table to `pinned` or `rejected`, correcting the matching `_url` if need be. A game is searched again after a year, after four months if no rulebook was found, or after a week if the search failed.
+To review a link, change `rulebook_status` or `video_status` in the table to `live`, `pinned` or `rejected`, correcting the matching `_url` if need be. Leave `_found_url` alone: it is the address as the crawler found it, and is how a correction is told apart from a link that was right first time. A game is searched again after a year, after four months if no rulebook was found, or after a week if the search failed.
 
 ### Play cards
 
@@ -115,7 +115,11 @@ The same Lambda can also make a **play card** from a published rulebook: a short
 
 Each run first collects the cards of batches that have finished, then sends one [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) request for games whose published rulebook is a PDF and has no card yet. Claude Opus 5.5 reads the PDF from its address, at the batch discount: about 5 to 25 US cents a card, depending on the rulebook's length. A batch can take up to a day.
 
-A new card waits for review: set `card_status` to `live` or `pinned` to publish it, or `rejected` to keep it back. A published card is only shown beside the rulebook it was made from (`card_rulebook_url`), and a new card is made when the published rulebook changes, unless the old one is `pinned`. A card that failed (`card_state` `failed`, with `card_reason`) is tried again after 30 days. `card_json` holds the card itself and can be corrected by hand.
+Each card is kept as Claude first wrote it (`card_first_json`); correct `card_json` only. A new card waits for review: set `card_status` to `live` or `pinned` to publish it, or `rejected` to keep it back. A published card is only shown beside the rulebook it was made from (`card_rulebook_url`), and a new card is made when the published rulebook changes, unless the old one is `pinned`. A card that failed (`card_state` `failed`, with `card_reason`) is tried again after 30 days. `card_json` holds the card itself and can be corrected by hand.
+
+### Right first time
+
+Each crawl run's result ends with a tally of everything reviewed so far: `reviewed.sure` and `reviewed.unsure` for links the crawler was and wasn't sure of, and `reviewed.cards`, each as how many were reviewed and how many were right first time. A link is right first time when it was published at the address the crawler found; a card when it was published as Claude wrote it. Corrected or rejected counts as wrong, and anything still waiting for review is left out. Once `sure` is right nearly every time, `GuidesAutoPublish` can be turned on; read the tally from runs before that, as auto-published links count as right.
 
 ## API Endpoints
 
@@ -289,6 +293,7 @@ All config is via environment variables (with defaults in `application.conf`):
 | `ANTHROPIC_KEY_SECRET_ID` | *(empty)* | Secrets Manager secret holding the key, read when `ANTHROPIC_API_KEY` is empty |
 | `GUIDES_DAILY_LIMIT` | `0` | Most games to search for guides in a day; `0` turns it off (the template sets 5) |
 | `PLAY_CARDS_DAILY_LIMIT` | `0` | Most play cards to ask for in a day; `0` turns them off (the template sets 5) |
+| `GUIDES_AUTO_PUBLISH` | `false` | Publish links the crawler is sure of without review; `false` holds every link for a person |
 | `SERVER_HOST` | `0.0.0.0` | Server bind host |
 | `SERVER_PORT` | `8080` | Server bind port |
 

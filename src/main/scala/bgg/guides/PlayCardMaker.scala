@@ -54,7 +54,7 @@ class PlayCardMaker(
     val asked = record.playCard.getOrElse(sys.error("collected a card that was never requested"))
     val state = result match
       case CardResult.Written(_, card, cost) =>
-        Made(asked.rulebookUrl, asked.requestedAt, card, GuideStatus.Review, cost)
+        Made(asked.rulebookUrl, asked.requestedAt, card, GuideStatus.Review, cost, firstDraft = Some(card))
       case CardResult.NotWritten(_, reason, cost) =>
         logger.warn(s"No card for ${record.name}: $reason")
         Failed(asked.rulebookUrl, asked.requestedAt, reason, cost)

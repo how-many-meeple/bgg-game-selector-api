@@ -34,7 +34,9 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
       dailyLimit: Int = 10,
       bggFailures: Map[Int, Fail] = Map.empty,
       searchTakes: Duration = Duration.ZERO,
-      val store: GuideStore = MemoryGuideStore()
+      val store: GuideStore = MemoryGuideStore(),
+      // Most of these tests are about which link wins, so the links the crawler is sure of publish.
+      autoPublish: Boolean = true
   ):
     val searches: mutable.ListBuffer[GuideSearch] = mutable.ListBuffer.empty
     private var time = now
@@ -59,7 +61,16 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
       def all(): List[StoredGame] = stored
 
     def run(): CrawlSummary =
-      GuideCrawler(games, store, videos, finder, checker, GuideJudge(List("publisher.com")), dailyLimit, () => time)
+      GuideCrawler(
+        games,
+        store,
+        videos,
+        finder,
+        checker,
+        GuideJudge(List("publisher.com"), autoPublish),
+        dailyLimit,
+        () => time
+      )
         .run()
 
     def searchedNames: List[String] = searches.toList.map(_.game.name)
@@ -118,10 +129,23 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
       s.run() shouldBe CrawlSummary(1, published = 2, forReview = 0, BigDecimal("0.05"))
       s.searches.toList.map(_.video) shouldBe List(VideoNeed.AlreadyFound)
       s.saved.video shouldBe Some(
-        GuideLink(bggLessonUrl, GuideStatus.Live, Some("Teacher"), Some("How to play Catan"))
+        GuideLink(bggLessonUrl, GuideStatus.Live, Some("Teacher"), Some("How to play Catan"), true, Some(bggLessonUrl))
       )
-      s.saved.rulebook shouldBe Some(GuideLink(rules, GuideStatus.Live, Some("publisher"), None))
+      s.saved.rulebook shouldBe Some(GuideLink(rules, GuideStatus.Live, Some("publisher"), None, true, Some(rules)))
       s.saved.nextSearchAt shouldBe now.plus(GuideCrawler.RefreshAfter)
+
+    "hold every link for review unless auto-publishing is on, noting which it was sure of" in:
+      val s = Scenario(
+        bggVideos = List(bggLesson),
+        answers = List(Right(answer(Some(foundRules())))),
+        checks = Map(bggLessonUrl -> LinkCheck.OpensVideo("How to play Catan", "Teacher")),
+        autoPublish = false
+      )
+      s.run() shouldBe CrawlSummary(1, published = 0, forReview = 2, BigDecimal("0.05"))
+      s.saved.video.map(l => (l.status, l.confident, l.foundUrl)) shouldBe
+        Some((GuideStatus.Review, true, Some(bggLessonUrl)))
+      s.saved.rulebook.map(l => (l.status, l.confident, l.foundUrl)) shouldBe
+        Some((GuideStatus.Review, true, Some(rules)))
 
     "pass over BGG videos that aren't English lessons, or are gone" in:
       val others = List(
@@ -139,7 +163,9 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
     "take a BGG video YouTube won't let be embedded" in:
       val s = Scenario(bggVideos = List(bggLesson), checks = Map(bggLessonUrl -> LinkCheck.Blocked))
       s.run()
-      s.saved.video shouldBe Some(GuideLink(bggLessonUrl, GuideStatus.Live, None, Some("How to play Catan")))
+      s.saved.video shouldBe Some(
+        GuideLink(bggLessonUrl, GuideStatus.Live, None, Some("How to play Catan"), true, Some(bggLessonUrl))
+      )
 
     "search again, avoiding a rulebook that doesn't open, and keep the first video" in:
       val s = Scenario(

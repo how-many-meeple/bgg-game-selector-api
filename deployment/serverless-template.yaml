@@ -56,6 +56,12 @@ Parameters:
     MinValue: 0
     MaxValue: 100
 
+  GuidesAutoPublish:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Publish rulebook and video links the crawler is sure of without review. false holds every link for a person.
+
 Conditions:
   CrawlsGuides: !Or
     - !Not [!Equals [!Ref GuidesDailyLimit, 0]]
@@ -379,6 +385,7 @@ Resources:
           ANTHROPIC_KEY_SECRET_ID: !Ref AnthropicKeySecret
           GUIDES_DAILY_LIMIT: !Ref GuidesDailyLimit
           PLAY_CARDS_DAILY_LIMIT: !Ref PlayCardsDailyLimit
+          GUIDES_AUTO_PUBLISH: !Ref GuidesAutoPublish
       EventInvokeConfig:
         MaximumRetryAttempts: 0
       Policies:

@@ -99,9 +99,9 @@ class GuideCrawler(
       .map((video, url) => (video, url, checker.check(url)))
       .collectFirst {
         case (_, url, LinkCheck.OpensVideo(title, channel)) =>
-          GuideLink(url, GuideStatus.Live, Some(channel), Some(title))
+          judge.found(url, confident = true, Some(channel), Some(title))
         // YouTube won't describe a video that can't be embedded, but it still plays there.
-        case (video, url, LinkCheck.Blocked) => GuideLink(url, GuideStatus.Live, None, Some(video.title))
+        case (video, url, LinkCheck.Blocked) => judge.found(url, confident = true, None, Some(video.title))
       }
 
   private def isLesson(video: BggVideo, game: GameData): Boolean =

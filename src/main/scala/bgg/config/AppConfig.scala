@@ -57,7 +57,9 @@ case class GuidesConfig(
     dailyLimit: Int,
     cardsDailyLimit: Int,
     trustedHosts: List[String],
-    anthropicKeySecretId: String = ""
+    anthropicKeySecretId: String = "",
+    // Publish links the crawler is sure of without review. Off: every link waits for a person.
+    autoPublish: Boolean = false
 ):
   def searchesPerDay: Int = if anthropicApiKey.isEmpty then 0 else dailyLimit
   def cardsPerDay: Int = if anthropicApiKey.isEmpty then 0 else cardsDailyLimit
@@ -115,7 +117,8 @@ object AppConfig:
       dailyLimit = c.getInt("guides.dailyLimit"),
       cardsDailyLimit = c.getInt("guides.cardsDailyLimit"),
       trustedHosts = c.getStringList("guides.trustedHosts").asScala.toList,
-      anthropicKeySecretId = c.getString("guides.anthropicKeySecretId")
+      anthropicKeySecretId = c.getString("guides.anthropicKeySecretId"),
+      autoPublish = c.getBoolean("guides.autoPublish")
     )
 
     AppConfig(bgg, cache, aws, server, guides)

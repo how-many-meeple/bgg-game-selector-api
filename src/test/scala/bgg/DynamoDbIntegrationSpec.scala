@@ -152,8 +152,17 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
       val record = GuideRecord(
         GameId(13),
         "Catan",
-        Some(GuideLink("https://example.com/r.pdf", GuideStatus.Review, Some("publisher"), Some("2020"))),
-        None,
+        Some(
+          GuideLink(
+            "https://example.com/r.pdf",
+            GuideStatus.Review,
+            Some("publisher"),
+            Some("2020"),
+            confident = true,
+            foundUrl = Some("https://example.com/old.pdf")
+          )
+        ),
+        Some(GuideLink("https://www.youtube.com/watch?v=aaaaaaaaaaa", GuideStatus.Live)),
         Instant.parse("2026-12-14T12:00:00Z"),
         Instant.parse("2027-12-14T12:00:00Z"),
         BigDecimal("0.0567")
@@ -170,6 +179,7 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
       List(
         PlayCardState.Requested(rules, asked, BatchId("batch_1")),
         PlayCardState.Made(rules, asked, testCard, GuideStatus.Review, BigDecimal("0.0812")),
+        PlayCardState.Made(rules, asked, testCard, GuideStatus.Live, 0, firstDraft = Some(testCard.copy(goal = "Old"))),
         PlayCardState.Failed(rules, asked, "not a PDF", 0)
       ).foreach { state =>
         val record = GuideRecord(GameId(16), "Catan", None, None, asked, asked, playCard = Some(state))

@@ -6,7 +6,7 @@ import java.time.Instant
 
 // What may be done with a link. The names are stored, and edited by hand in the table.
 enum GuideStatus(val dbKey: String):
-  // Good enough to publish without a person looking.
+  // Published: set by a person, or by the crawler when it is sure and auto-publishing is on.
   case Live extends GuideStatus("live")
   // Approved or entered by a person: published, and never replaced by the crawler.
   case Pinned extends GuideStatus("pinned")
@@ -27,8 +27,22 @@ object GuideStatus:
   *   who it comes from: a video's channel, or the kind of site holding a rulebook
   * @param detail
   *   a video's title, or a rulebook's edition where known
+  * @param confident
+  *   whether the crawler was sure of it: what it would publish by itself with auto-publishing on
+  * @param foundUrl
+  *   the address as the crawler found it, so a reviewer's correction of url shows it was wrong first time
   */
-case class GuideLink(url: String, status: GuideStatus, source: Option[String] = None, detail: Option[String] = None)
+case class GuideLink(
+    url: String,
+    status: GuideStatus,
+    source: Option[String] = None,
+    detail: Option[String] = None,
+    confident: Boolean = false,
+    foundUrl: Option[String] = None
+):
+  /** Reviewed, and published at the address the crawler found. */
+  def rightFirstTime: Boolean =
+    status.isPublished && foundUrl.exists(found => WebAddress.key(found) == WebAddress.key(url))
 
 /** What is known of one game's guides.
   *

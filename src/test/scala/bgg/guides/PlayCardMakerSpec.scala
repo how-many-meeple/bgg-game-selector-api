@@ -134,7 +134,9 @@ class PlayCardMakerSpec extends AnyWordSpec with Matchers:
         batchProgress = Right(BatchProgress.Ended(results))
       )
       scenario.run() shouldBe CardSummary(collected = 3, requested = 0, costUsd = BigDecimal("0.10"))
-      scenario.card(1) shouldBe Some(Made(rules, waiting.requestedAt, testCard, GuideStatus.Review, BigDecimal("0.08")))
+      scenario.card(1) shouldBe Some(
+        Made(rules, waiting.requestedAt, testCard, GuideStatus.Review, BigDecimal("0.08"), firstDraft = Some(testCard))
+      )
       scenario.card(2) shouldBe Some(Failed(rules, waiting.requestedAt, "stopped early", BigDecimal("0.02")))
       scenario.card(3) shouldBe Some(Failed(rules, waiting.requestedAt, "no result", 0))
 

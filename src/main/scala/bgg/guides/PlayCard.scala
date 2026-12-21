@@ -46,13 +46,15 @@ enum PlayCardState:
   // Sent to Claude in a batch, which may take up to a day.
   case Requested(rulebookUrl: String, requestedAt: Instant, batch: BatchId)
 
-  // Published only once a person sets status to live or pinned.
+  // Published only once a person sets status to live or pinned. firstDraft is the card as Claude
+  // wrote it, kept so a reviewer's corrections to card show it was wrong first time.
   case Made(
       rulebookUrl: String,
       requestedAt: Instant,
       card: PlayCard,
       status: GuideStatus,
-      costUsd: BigDecimal
+      costUsd: BigDecimal,
+      firstDraft: Option[PlayCard] = None
   )
 
   case Failed(rulebookUrl: String, requestedAt: Instant, reason: String, costUsd: BigDecimal)

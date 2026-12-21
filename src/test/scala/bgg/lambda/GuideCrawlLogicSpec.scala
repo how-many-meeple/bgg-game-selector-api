@@ -31,5 +31,5 @@ class GuideCrawlLogicSpec extends AnyWordSpec with Matchers:
         dailyLimit = 5,
         () => Instant.EPOCH
       )
-      GuideCrawlLogic(cards, crawler).handle() shouldBe
-        """{"searched":0,"published":0,"forReview":0,"costUsd":0,"cardsCollected":0,"cardsRequested":0,"cardsCostUsd":0}"""
+      GuideCrawlLogic(cards, crawler, MemoryGuideStore()).handle() shouldBe
+        """{"searched":0,"published":0,"forReview":0,"costUsd":0,"cardsCollected":0,"cardsRequested":0,"cardsCostUsd":0,"reviewed":{"sure":{"reviewed":0,"rightFirstTime":0},"unsure":{"reviewed":0,"rightFirstTime":0},"cards":{"reviewed":0,"rightFirstTime":0}}}"""

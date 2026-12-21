@@ -173,11 +173,11 @@ object NativeBootstrap:
       videos = BggXmlClient(config.bgg, httpBackend),
       finder = ClaudeGuideFinder(guides.anthropicApiKey, httpBackend),
       checker = checker,
-      judge = GuideJudge(guides.trustedHosts),
+      judge = GuideJudge(guides.trustedHosts, guides.autoPublish),
       dailyLimit = guides.searchesPerDay,
       clock = () => Instant.now()
     )
-    val logic = GuideCrawlLogic(cards, crawler)
+    val logic = GuideCrawlLogic(cards, crawler, store)
     // Started on a schedule: the event says nothing of use
     _ => logic.handle()
 

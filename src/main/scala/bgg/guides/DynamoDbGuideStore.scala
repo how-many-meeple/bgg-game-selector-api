@@ -52,15 +52,31 @@ class DynamoDbGuideStore(client: DynamoDbClient, tableName: String) extends Guid
 
   private def fromLink(prefix: String, link: Option[GuideLink]): Item =
     val fields = link.toList.flatMap { l =>
-      List("url" -> Some(l.url), "status" -> Some(l.status.dbKey), "source" -> l.source, "detail" -> l.detail)
+      List(
+        "url" -> Some(l.url),
+        "status" -> Some(l.status.dbKey),
+        "source" -> l.source,
+        "detail" -> l.detail,
+        "found_url" -> l.foundUrl
+      )
     }
-    fields.collect { case (field, Some(value)) => s"${prefix}_$field" -> AttributeValue.fromS(value) }.toMap
+    val texts = fields.collect { case (field, Some(value)) => s"${prefix}_$field" -> AttributeValue.fromS(value) }
+    (texts ++ link.map(l => s"${prefix}_confident" -> AttributeValue.fromBool(l.confident))).toMap
 
   private def toLink(prefix: String, item: Item): Option[GuideLink] =
     def text(field: String): Option[String] =
       item.get(s"${prefix}_$field").flatMap(a => Option(a.s())).map(_.trim).filter(_.nonEmpty)
+    // A link added by hand has neither: the crawler was not sure of it, and did not find it.
+    val confident = item.get(s"${prefix}_confident").flatMap(a => Option(a.bool())).exists(_.booleanValue)
     text("url").map { url =>
-      GuideLink(url, GuideStatus.fromDbKey(text("status").getOrElse("")), text("source"), text("detail"))
+      GuideLink(
+        url,
+        GuideStatus.fromDbKey(text("status").getOrElse("")),
+        text("source"),
+        text("detail"),
+        confident,
+        text("found_url")
+      )
     }
 
   // The card itself is JSON, but its status is a field of its own, so publishing a card is one edit.
@@ -72,13 +88,13 @@ class DynamoDbGuideStore(client: DynamoDbClient, tableName: String) extends Guid
     val specific = state match
       case PlayCardState.Requested(_, _, batch) =>
         Map("card_state" -> "requested", "card_batch_id" -> batch.value).view.mapValues(AttributeValue.fromS).toMap
-      case PlayCardState.Made(_, _, card, status, cost) =>
+      case PlayCardState.Made(_, _, card, status, cost, firstDraft) =>
         Map(
           "card_state" -> AttributeValue.fromS("made"),
           "card_json" -> AttributeValue.fromS(card.asJson.noSpaces),
           "card_status" -> AttributeValue.fromS(status.dbKey),
           "card_cost_usd" -> AttributeValue.fromN(cost.bigDecimal.toPlainString)
-        )
+        ) ++ firstDraft.map(draft => "card_first_json" -> AttributeValue.fromS(draft.asJson.noSpaces))
       case PlayCardState.Failed(_, _, reason, cost) =>
         Map(
           "card_state" -> AttributeValue.fromS("failed"),
@@ -98,7 +114,9 @@ class DynamoDbGuideStore(client: DynamoDbClient, tableName: String) extends Guid
         case "requested" => text("card_batch_id").map(id => PlayCardState.Requested(url, requestedAt, BatchId(id)))
         case "made" =>
           text("card_json").flatMap(decode[PlayCard](_).toOption).map { card =>
-            PlayCardState.Made(url, requestedAt, card, GuideStatus.fromDbKey(text("card_status").getOrElse("")), cost)
+            val status = GuideStatus.fromDbKey(text("card_status").getOrElse(""))
+            val firstDraft = text("card_first_json").flatMap(decode[PlayCard](_).toOption)
+            PlayCardState.Made(url, requestedAt, card, status, cost, firstDraft)
           }
         case "failed" => Some(PlayCardState.Failed(url, requestedAt, text("card_reason").getOrElse(""), cost))
         case _        => None
