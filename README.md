@@ -86,6 +86,41 @@ v3 adds a vector-based recommendation system:
 3. Cosine similarity scores candidate games against the taste vector
 4. Results are filtered using the same header-based filters as collection endpoints
 
+### Finding guides
+
+The `GuideCrawl` Lambda looks for the rulebook and a how-to-play video of the games in the game cache, most rated first, every four hours. It searches up to 5 games a day (template parameter `GuidesDailyLimit`; `0` turns it off), and only once its Anthropic API key is stored.
+
+The key lives in Secrets Manager, in the secret `<env>/anthropic-api-key` that the stack makes empty. The crawler reads it each time it starts, so the key never appears in the template, the deploy command or the function's settings. Store it once:
+
+```bash
+aws secretsmanager put-secret-value --secret-id production/anthropic-api-key --secret-string <key>
+```
+
+Until then, or if the secret can't be read, the crawler logs that it has no key and does nothing. The secret is kept if the stack is deleted.
+
+For each game it takes a video from BGG if one of the newest 15 there is an English lesson, then asks Claude to search the web for whatever is missing (about 5 to 7 US cents a game). A link that doesn't open is dropped. The rest are stored in the `bgg-game-guides` table, and **every one waits for review** before players see it. The crawler records whether it was sure of each link (`*_confident`): a rulebook for this edition on a trusted site (`guides.trustedHosts`), or a video whose title says it teaches the game. With `GUIDES_AUTO_PUBLISH` (template parameter `GuidesAutoPublish`) set to `true`, links it is sure of are published at once instead.
+
+| Status | Published | Meaning |
+|--------|-----------|---------|
+| `live` | yes | Approved by a person, or published by the crawler with auto-publishing on |
+| `review` | no | Waits for someone to decide |
+| `pinned` | yes | Set by hand: never replaced |
+| `rejected` | no | Set by hand: never offered again |
+
+To review a link, change `rulebook_status` or `video_status` in the table to `live`, `pinned` or `rejected`, correcting the matching `_url` if need be. Leave `_found_url` alone: it is the address as the crawler found it, and is how a correction is told apart from a link that was right first time. A game is searched again after a year, after four months if no rulebook was found, or after a week if the search failed.
+
+### Play cards
+
+The same Lambda can also make a **play card** from a published rulebook: a quick reference for people who know the game. Wherever the rulebook allows, it explains the turn order (named sequences of steps, with who acts, conditions, options to choose from and steps done in any order), the rules needed mid-game, and what the game's symbols mean, plus the goal, game end, rules people often forget, and brief setup and scoring. Each line gives the rulebook page it comes from. Claude follows the rulebook's own quick reference when it has one. It makes up to 5 cards a day (`PLAY_CARDS_DAILY_LIMIT`, template parameter `PlayCardsDailyLimit`; `0` turns it off), with the same stored key.
+
+Each run first collects the cards of batches that have finished, then sends one [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) request for games whose published rulebook is a PDF and has no card yet. Claude Opus 5.5 reads the PDF from its address, at the batch discount: about 5 to 25 US cents a card, depending on the rulebook's length. A batch can take up to a day.
+
+Each card is kept as Claude first wrote it (`card_first_json`); correct `card_json` only. A new card waits for review: set `card_status` to `live` or `pinned` to publish it, or `rejected` to keep it back. A published card is only shown beside the rulebook it was made from (`card_rulebook_url`), and a new card is made when the published rulebook changes, unless the old one is `pinned`. A card that failed (`card_state` `failed`, with `card_reason`) is tried again after 30 days. `card_json` holds the card itself and can be corrected by hand.
+
+### Right first time
+
+Each crawl run's result ends with a tally of everything reviewed so far: `reviewed.sure` and `reviewed.unsure` for links the crawler was and wasn't sure of, and `reviewed.cards`, each as how many were reviewed and how many were right first time. A link is right first time when it was published at the address the crawler found; a card when it was published as Claude wrote it. Corrected or rejected counts as wrong, and anything still waiting for review is left out. Once `sure` is right nearly every time, `GuidesAutoPublish` can be turned on; read the tally from runs before that, as auto-published links count as right.
+
 ## API Endpoints
 
 ### GET /health
@@ -156,6 +191,27 @@ Asking a list endpoint for these fields on thousands of games can exceed Lambda'
 ### GET /game/:id/expansions
 
 Every expansion BGG lists for the game, as full game records sorted by name; `[]` when it has none. Filter fields with `Bgg-Field-Whitelist`. Uncached expansions are fetched from BGG in batches of 20, so a large family is slow on first request. A base game cached before `expansion_ids` existed is refetched from BGG and its cache entry replaced. Returns 404 when the game is not found.
+
+### GET /game/:id/guides
+
+Links to the game's rulebook and to a video teaching it, and a [play card](#play-cards) made from the rulebook, each `null` until one is published:
+
+```json
+{
+  "rulebook": {"url": "https://example.com/rules.pdf", "source": "publisher", "detail": "2nd edition"},
+  "how_to_play": {"url": "https://www.youtube.com/watch?v=...", "source": "Channel", "detail": "How to Play ..."},
+  "play_card": {
+    "edition": "2nd edition", "players": "2-4", "goal": "...",
+    "game_end": {"text": "...", "page": 12},
+    "setup": [{"text": "...", "page": 3}],
+    "turn_summary": "...",
+    "phases": [{"name": "Action phase", "steps": [{"text": "...", "page": 8}]}],
+    "scoring": [...], "often_forgotten": [...], "uncertain": ["..."]
+  }
+}
+```
+
+A rulebook's `source` is `publisher`, `distributor_or_designer`, `known_rules_host` or `none`, and its `detail` the edition; a video's are its channel and title. Either can be `null`. Asking never starts a search: see [Finding guides](#finding-guides).
 
 ### GET /hot
 
@@ -233,6 +289,11 @@ All config is via environment variables (with defaults in `application.conf`):
 | `VECTOR_MIN_RATINGS` | `100` | Min ratings for vectorization |
 | `AWS_REGION` | `us-east-1` | AWS region |
 | `PREFETCH_STATE_MACHINE_ARN` | *(required in prod)* | Step Functions state machine ARN for prefetch |
+| `ANTHROPIC_API_KEY` | *(empty)* | Anthropic API key for local runs; wins over the secret |
+| `ANTHROPIC_KEY_SECRET_ID` | *(empty)* | Secrets Manager secret holding the key, read when `ANTHROPIC_API_KEY` is empty |
+| `GUIDES_DAILY_LIMIT` | `0` | Most games to search for guides in a day; `0` turns it off (the template sets 5) |
+| `PLAY_CARDS_DAILY_LIMIT` | `0` | Most play cards to ask for in a day; `0` turns them off (the template sets 5) |
+| `GUIDES_AUTO_PUBLISH` | `false` | Publish links the crawler is sure of without review; `false` holds every link for a person |
 | `SERVER_HOST` | `0.0.0.0` | Server bind host |
 | `SERVER_PORT` | `8080` | Server bind port |
 
@@ -302,6 +363,8 @@ The SAM template provisions:
 - API Lambda (native binary, 512 MB, 30s timeout)
 - Step Functions state machine (STANDARD, orchestrates prefetch)
 - 5 worker Lambdas (CollectionFetch, PlaysFetchPage, GameFetch, BatchPreparer, StatusUpdater)
+- GuideCrawl Lambda (5 guide searches and 5 play cards a day; idle until the Anthropic key is stored)
+- Secrets Manager secret `<env>/anthropic-api-key` (made empty, kept on stack delete)
 - DynamoDB tables (PAY_PER_REQUEST, TTL-enabled)
 - EventBridge rule (weekly hot list warm)
 - CloudWatch alarms for free-tier monitoring

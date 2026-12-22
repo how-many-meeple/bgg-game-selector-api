@@ -3,6 +3,7 @@ package bgg.lambda
 import bgg.bggapi.{BggXmlClient, GameService}
 import bgg.cache.{DynamoDbCacheProvider, MemoryCacheProvider, SqliteCacheProvider}
 import bgg.config.{AppConfig, CacheBackend}
+import bgg.guides.{DynamoDbGuideStore, GuideStore, MemoryGuideStore}
 import bgg.prefetch.{DynamoDbPrefetchStatusStore, SqlitePrefetchStatusStore}
 import bgg.routes.{ApiEndpoints, StepFunctionsTrigger, ErrorOutput, NoOpPrefetchTrigger, PrefetchTrigger}
 import com.typesafe.scalalogging.StrictLogging
@@ -33,7 +34,7 @@ object ApiHandler extends OxApp.Simple with StrictLogging:
     val httpBackend = useInScope(DefaultSyncBackend())(_.close())
     val bggClient = BggXmlClient(config.bgg, httpBackend)
 
-    val (caches, prefetchStore, prefetchTrigger) = config.cache.backend match
+    val (caches, prefetchStore, prefetchTrigger, guideStore) = config.cache.backend match
       case CacheBackend.DynamoDB =>
         val dynamo = useInScope(
           DynamoDbClient
@@ -52,25 +53,28 @@ object ApiHandler extends OxApp.Simple with StrictLogging:
         (
           DynamoDbCacheProvider(dynamo, config.aws),
           DynamoDbPrefetchStatusStore(dynamo, config.aws.dynamoPrefetchTable),
-          StepFunctionsTrigger(sfn, config.aws.prefetchStateMachineArn): PrefetchTrigger
+          StepFunctionsTrigger(sfn, config.aws.prefetchStateMachineArn): PrefetchTrigger,
+          DynamoDbGuideStore(dynamo, config.aws.dynamoGuidesTable): GuideStore
         )
 
       case CacheBackend.SQLite =>
         (
           SqliteCacheProvider(config.cache),
           SqlitePrefetchStatusStore(config.cache.sqlitePrefetchStatusPath),
-          NoOpPrefetchTrigger(): PrefetchTrigger
+          NoOpPrefetchTrigger(): PrefetchTrigger,
+          MemoryGuideStore(): GuideStore
         )
 
       case CacheBackend.Memory =>
         (
           MemoryCacheProvider(config.cache),
           SqlitePrefetchStatusStore(config.cache.sqlitePrefetchStatusPath),
-          NoOpPrefetchTrigger(): PrefetchTrigger
+          NoOpPrefetchTrigger(): PrefetchTrigger,
+          MemoryGuideStore(): GuideStore
         )
 
     val gameService = GameService(bggClient, caches, config.cache.vectorMinRatings, () => Instant.now())
-    ApiEndpoints(gameService, caches.gameCache, caches.vectorStore, prefetchStore, prefetchTrigger, config)
+    ApiEndpoints(gameService, caches.gameCache, caches.vectorStore, prefetchStore, prefetchTrigger, config, guideStore)
 
   private def startServer(endpoints: ApiEndpoints, config: AppConfig): Unit =
     val serverOptions = NettySyncServerOptions.customiseInterceptors

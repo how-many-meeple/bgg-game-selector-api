@@ -6,7 +6,8 @@ case class AppConfig(
     bgg: BggConfig,
     cache: CacheConfig,
     aws: AwsConfig,
-    server: ServerConfig
+    server: ServerConfig,
+    guides: GuidesConfig
 )
 
 case class BggConfig(
@@ -37,6 +38,7 @@ case class AwsConfig(
     dynamoVectorTable: String,
     dynamoPrefetchTable: String,
     dynamoPlaysTable: String,
+    dynamoGuidesTable: String,
     prefetchSqsUrl: String,
     prefetchStateMachineArn: String
 )
@@ -47,9 +49,25 @@ case class ServerConfig(
     allowedOrigins: List[String]
 )
 
+// Finding rulebooks and videos. Searches cost money, so nothing is searched unless both a key and
+// a daily limit are set. A deployed key is read from the Secrets Manager secret anthropicKeySecretId
+// names (see bgg.guides.AnthropicKey); anthropicApiKey is for local runs.
+case class GuidesConfig(
+    anthropicApiKey: String,
+    dailyLimit: Int,
+    cardsDailyLimit: Int,
+    trustedHosts: List[String],
+    anthropicKeySecretId: String = "",
+    // Publish links the crawler is sure of without review. Off: every link waits for a person.
+    autoPublish: Boolean = false
+):
+  def searchesPerDay: Int = if anthropicApiKey.isEmpty then 0 else dailyLimit
+  def cardsPerDay: Int = if anthropicApiKey.isEmpty then 0 else cardsDailyLimit
+
 object AppConfig:
   def load(): AppConfig =
     import com.typesafe.config.ConfigFactory
+    import scala.jdk.CollectionConverters.*
     val c = ConfigFactory.load()
 
     val bgg = BggConfig(
@@ -83,6 +101,7 @@ object AppConfig:
       dynamoVectorTable = c.getString("aws.dynamoVectorTable"),
       dynamoPrefetchTable = c.getString("aws.dynamoPrefetchTable"),
       dynamoPlaysTable = c.getString("aws.dynamoPlaysTable"),
+      dynamoGuidesTable = c.getString("aws.dynamoGuidesTable"),
       prefetchSqsUrl = c.getString("aws.prefetchSqsUrl"),
       prefetchStateMachineArn = c.getString("aws.prefetchStateMachineArn")
     )
@@ -90,10 +109,16 @@ object AppConfig:
     val server = ServerConfig(
       host = c.getString("server.host"),
       port = c.getInt("server.port"),
-      allowedOrigins = {
-        import scala.jdk.CollectionConverters.*
-        c.getStringList("server.allowedOrigins").asScala.toList
-      }
+      allowedOrigins = c.getStringList("server.allowedOrigins").asScala.toList
     )
 
-    AppConfig(bgg, cache, aws, server)
+    val guides = GuidesConfig(
+      anthropicApiKey = c.getString("guides.anthropicApiKey"),
+      dailyLimit = c.getInt("guides.dailyLimit"),
+      cardsDailyLimit = c.getInt("guides.cardsDailyLimit"),
+      trustedHosts = c.getStringList("guides.trustedHosts").asScala.toList,
+      anthropicKeySecretId = c.getString("guides.anthropicKeySecretId"),
+      autoPublish = c.getBoolean("guides.autoPublish")
+    )
+
+    AppConfig(bgg, cache, aws, server, guides)

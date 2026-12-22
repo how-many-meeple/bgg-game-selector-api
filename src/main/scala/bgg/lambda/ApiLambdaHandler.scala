@@ -3,6 +3,7 @@ package bgg.lambda
 import bgg.bggapi.{BggXmlClient, GameService}
 import bgg.cache.DynamoDbCacheProvider
 import bgg.config.AppConfig
+import bgg.guides.DynamoDbGuideStore
 import bgg.prefetch.DynamoDbPrefetchStatusStore
 import bgg.routes.{ApiEndpoints, StepFunctionsTrigger}
 import io.circe.generic.auto.*
@@ -47,4 +48,6 @@ object ApiLambdaHandler:
     val prefetchTrigger = StepFunctionsTrigger(sfn, config.aws.prefetchStateMachineArn)
     val gameService = GameService(bggClient, caches, config.cache.vectorMinRatings, () => Instant.now())
 
-    ApiEndpoints(gameService, caches.gameCache, caches.vectorStore, prefetchStore, prefetchTrigger, config)
+    val guideStore = DynamoDbGuideStore(dynamo, config.aws.dynamoGuidesTable)
+
+    ApiEndpoints(gameService, caches.gameCache, caches.vectorStore, prefetchStore, prefetchTrigger, config, guideStore)

@@ -6,6 +6,32 @@ import bgg.domain.*
 
 object TestFixtures:
 
+  val testCard: bgg.guides.PlayCard = bgg.guides.PlayCard(
+    edition = "2nd edition",
+    players = "3-4",
+    goal = "Reach 10 points.",
+    gameEnd = bgg.guides.CardLine("Ends on your turn at 10 points.", 12),
+    turnSummary = "Clockwise; roll, trade, then build.",
+    sequences = List(
+      bgg.guides.CardSequence(
+        name = "Turn",
+        appliesTo = "",
+        order = "in_order",
+        choose = "",
+        steps = List(
+          bgg.guides.CardStep("Roll 2 dice; matching hexes produce.", "active player", "", false, 5, Nil, Nil),
+          bgg.guides.CardStep("Trade and build", "", "in any order", false, 7, Nil, List("Build"))
+        )
+      )
+    ),
+    rules = List(bgg.guides.CardEntry("Robber", "Blocks its hex from producing.", 6)),
+    symbols = List(bgg.guides.CardEntry("Harbour", "Trade at the shown rate.", 9)),
+    setup = List(bgg.guides.CardLine("Each player takes 2 settlements.", 3)),
+    scoring = List(bgg.guides.CardLine("Settlement 1, city 2.", 11)),
+    oftenForgotten = List(bgg.guides.CardLine("On a 7, discard half of over 7 cards.", 6)),
+    uncertain = Nil
+  )
+
   def testGame(id: Int, name: String): GameData = GameData(
     id = GameId(id),
     name = name,
@@ -59,8 +85,10 @@ object TestFixtures:
       dynamoVectorTable = "",
       dynamoPrefetchTable = "",
       dynamoPlaysTable = "",
+      dynamoGuidesTable = "",
       prefetchSqsUrl = "",
       prefetchStateMachineArn = ""
     ),
-    server = ServerConfig(host = "0.0.0.0", port = 8080, allowedOrigins = List("*"))
+    server = ServerConfig(host = "0.0.0.0", port = 8080, allowedOrigins = List("*")),
+    guides = GuidesConfig(anthropicApiKey = "", dailyLimit = 0, cardsDailyLimit = 0, trustedHosts = Nil)
   )

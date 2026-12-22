@@ -3,6 +3,7 @@ package bgg.lambda
 import bgg.bggapi.BggXmlClient
 import bgg.cache.DynamoDbCacheProvider
 import bgg.config.AppConfig
+import bgg.guides.*
 import bgg.prefetch.DynamoDbPrefetchStatusStore
 import bgg.routes.ApiEndpoints
 import io.circe.generic.auto.*
@@ -11,6 +12,7 @@ import io.circe.syntax.*
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient
 import sttp.client4.DefaultSyncBackend
 import sttp.tapir.serverless.aws.lambda.*
 
@@ -32,6 +34,7 @@ object NativeBootstrap:
     case "GameFetch"                       => buildGameFetchRoute()
     case "BatchPreparer"                   => buildBatchPreparerRoute()
     case "StatusUpdater"                   => buildStatusUpdaterRoute()
+    case "GuideCrawl"                      => buildGuideCrawlRoute()
     case _                                 => buildApiRoute()
 
   private val corsHeaders = Map(
@@ -145,6 +148,48 @@ object NativeBootstrap:
     val prefetchStore = DynamoDbPrefetchStatusStore(dynamo, config.aws.dynamoPrefetchTable)
     val logic = StatusUpdaterLogic(prefetchStore)
     eventJson => logic.handle(eventJson)
+
+  private def buildGuideCrawlRoute(): String => String =
+    val config = AppConfig.load()
+    val httpBackend = DefaultSyncBackend()
+    val dynamo = DynamoDbClient
+      .builder()
+      .region(Region.of(config.aws.region))
+      .httpClient(UrlConnectionHttpClient.create())
+      .build()
+    val guides = AnthropicKey.resolve(config.guides, readSecret(config.aws.region))
+    val store = DynamoDbGuideStore(dynamo, config.aws.dynamoGuidesTable)
+    val checker = HttpLinkChecker(httpBackend)
+    val cards = PlayCardMaker(
+      store = store,
+      writer = ClaudeCardWriter(guides.anthropicApiKey, httpBackend),
+      probe = checker,
+      dailyLimit = guides.cardsPerDay,
+      clock = () => Instant.now()
+    )
+    val crawler = GuideCrawler(
+      games = DynamoDbStoredGames(dynamo, config.aws.dynamoGameTable),
+      store = store,
+      videos = BggXmlClient(config.bgg, httpBackend),
+      finder = ClaudeGuideFinder(guides.anthropicApiKey, httpBackend),
+      checker = checker,
+      judge = GuideJudge(guides.trustedHosts, guides.autoPublish),
+      dailyLimit = guides.searchesPerDay,
+      clock = () => Instant.now()
+    )
+    val logic = GuideCrawlLogic(cards, crawler, store)
+    // Started on a schedule: the event says nothing of use
+    _ => logic.handle()
+
+  // Builds the Secrets Manager client only when a secret is actually read.
+  private def readSecret(region: String): SecretReader = id =>
+    val client = SecretsManagerClient
+      .builder()
+      .region(Region.of(region))
+      .httpClient(UrlConnectionHttpClient.create())
+      .build()
+    try AnthropicKey.secretsManager(client)(id)
+    finally client.close()
 
   def main(args: Array[String]): Unit =
     System.err.println(s"[bootstrap] Starting handler=$handler")

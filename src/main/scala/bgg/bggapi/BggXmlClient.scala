@@ -10,7 +10,7 @@ import scala.annotation.tailrec
 import scala.concurrent.duration.*
 import scala.xml.{Elem, XML}
 
-class BggXmlClient(config: BggConfig, backend: SyncBackend) extends BggClient with StrictLogging:
+class BggXmlClient(config: BggConfig, backend: SyncBackend) extends BggClient with VideoSource with StrictLogging:
 
   private val ApiV2Base = "https://boardgamegeek.com/xmlapi2"
   private val ApiV1Base = "https://boardgamegeek.com/xmlapi"
@@ -69,6 +69,10 @@ class BggXmlClient(config: BggConfig, backend: SyncBackend) extends BggClient wi
             case Right(xml) => Right(soFar ++ XmlParser.parseThings(xml))
         }
       }
+
+  def fetchGameWithVideos(id: GameId): Either[Fail, GameWithVideos] =
+    getWithRetry(s"$ApiV2Base/thing", Map("id" -> id.asString, "stats" -> "1", "videos" -> "1"))
+      .flatMap(xml => XmlParser.parseGameWithVideos(xml).toRight(Fail.NotFound(s"Game ${id.value} not found")))
 
   def fetchCollection(username: String, retries: Int = config.retries): Either[Fail, List[CollectionItem]] =
     getWithRetry(

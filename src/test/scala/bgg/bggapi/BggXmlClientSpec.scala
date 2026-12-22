@@ -446,3 +446,21 @@ class BggXmlClientSpec extends AnyWordSpec with Matchers:
       client.fetchCollection("testuser")
 
       capturedHeaders should not contain key("Authorization")
+
+  "fetchGameWithVideos" should:
+    "give the game and the videos BGG lists for it" in:
+      val xml =
+        """<items><item type="boardgame" id="13"><name type="primary" value="Catan"/>
+          |<link type="boardgamepublisher" id="37" value="KOSMOS"/>
+          |<videos total="1"><video id="1" title="How to play Catan" category="instructional" language="English"
+          |link="http://www.youtube.com/watch?v=aaaaaaaaaaa" username="u" userid="1" postdate="2026-01-01"/></videos>
+          |</item></items>""".stripMargin
+      val found = BggXmlClient(defaultConfig, stubBackend(body = xml)).fetchGameWithVideos(GameId(13))
+      found.map(_.game.publishers) shouldBe Right(Some(List("KOSMOS")))
+      found.map(_.videos) shouldBe Right(
+        List(BggVideo("How to play Catan", "instructional", "English", "http://www.youtube.com/watch?v=aaaaaaaaaaa"))
+      )
+
+    "fail when BGG doesn't know the game" in:
+      BggXmlClient(defaultConfig, stubBackend()).fetchGameWithVideos(GameId(13)) shouldBe
+        Left(Fail.NotFound("Game 13 not found"))

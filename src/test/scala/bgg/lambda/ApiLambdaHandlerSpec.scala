@@ -4,6 +4,7 @@ import bgg.TestFixtures.{stubClient, testConfig, testGame}
 import bgg.bggapi.{BggClient, GameService}
 import bgg.cache.{MemoryGameCache, TestCacheProvider}
 import bgg.domain.*
+import bgg.guides.MemoryGuideStore
 import bgg.prefetch.{PrefetchStatus, SqlitePrefetchStatusStore}
 import bgg.routes.{ApiEndpoints, NoOpPrefetchTrigger}
 import bgg.store.{SqliteVectorStore, StoredVector}
@@ -43,7 +44,15 @@ class ApiLambdaHandlerSpec extends AnyWordSpec with Matchers with BeforeAndAfter
 
   private def makeHandler(bggClient: BggClient): SyncLambdaHandler[AwsRequestV1] =
     val gameService = GameService(bggClient, TestCacheProvider(gameCache, vectorStore), 50, () => Instant.now())
-    val endpoints = ApiEndpoints(gameService, gameCache, vectorStore, prefetchStore, NoOpPrefetchTrigger(), testConfig)
+    val endpoints = ApiEndpoints(
+      gameService,
+      gameCache,
+      vectorStore,
+      prefetchStore,
+      NoOpPrefetchTrigger(),
+      testConfig,
+      MemoryGuideStore()
+    )
     SyncLambdaHandler(endpoints.all, AwsSyncServerOptions.default)
 
   private def sendEvent(handler: SyncLambdaHandler[AwsRequestV1], eventJson: String): (Int, Json) =
