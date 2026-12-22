@@ -10,20 +10,24 @@ class GuideJudgeSpec extends AnyWordSpec with Matchers:
   private val good =
     FoundRulebook("https://publisher.com/r.pdf", "publisher", EditionMatch.ThisEdition, None, seen = true)
 
-  private def status(found: FoundRulebook, check: LinkCheck = LinkCheck.Opens): Option[GuideStatus] =
+  private def status(found: FoundRulebook, check: LinkCheck = LinkCheck.OpensPdf): Option[GuideStatus] =
     judge.rulebook(found, check).map(_.status)
 
   "A rulebook" should:
     "wait for review, even one the crawler is sure of, unless auto-publishing is on" in:
       status(good) shouldBe Some(GuideStatus.Review)
-      judge.rulebook(good, LinkCheck.Opens).map(_.confident) shouldBe Some(true)
+      judge.rulebook(good, LinkCheck.OpensPdf).map(_.confident) shouldBe Some(true)
 
-    "be published from a trusted site with auto-publishing on, even one that blocks scripts" in:
-      autoJudge.rulebook(good, LinkCheck.Opens).map(_.status) shouldBe Some(GuideStatus.Live)
-      autoJudge.rulebook(good, LinkCheck.Blocked).map(_.status) shouldBe Some(GuideStatus.Live)
+    "be published from a trusted site with auto-publishing on" in:
+      autoJudge.rulebook(good, LinkCheck.OpensPdf).map(_.status) shouldBe Some(GuideStatus.Live)
+
+    "not be sure of a page, or of a file it can't open to see is a PDF" in:
+      autoJudge.rulebook(good, LinkCheck.Opens).map(l => (l.status, l.confident)) shouldBe
+        Some((GuideStatus.Review, false))
+      autoJudge.rulebook(good, LinkCheck.Blocked).map(_.confident) shouldBe Some(false)
 
     "record the address it was found at" in:
-      judge.rulebook(good, LinkCheck.Opens).flatMap(_.foundUrl) shouldBe Some(good.url)
+      judge.rulebook(good, LinkCheck.OpensPdf).flatMap(_.foundUrl) shouldBe Some(good.url)
 
     "not be sure when the site, edition or address is in doubt" in:
       val doubtful = List(
@@ -32,7 +36,7 @@ class GuideJudgeSpec extends AnyWordSpec with Matchers:
         good.copy(edition = EditionMatch.DifferentEdition),
         good.copy(seen = false)
       )
-      doubtful.flatMap(autoJudge.rulebook(_, LinkCheck.Opens)).map(_.confident).distinct shouldBe List(false)
+      doubtful.flatMap(autoJudge.rulebook(_, LinkCheck.OpensPdf)).map(_.confident).distinct shouldBe List(false)
 
     "wait for review when the site, edition or address is in doubt" in:
       status(good.copy(url = "https://elsewhere.com/r.pdf")) shouldBe Some(GuideStatus.Review)
@@ -59,6 +63,21 @@ class GuideJudgeSpec extends AnyWordSpec with Matchers:
 
     "be dropped when it doesn't open" in:
       videoStatus(LinkCheck.Broken) shouldBe None
+
+    "be dropped when it comes from a blocked channel, however it is spelt" in:
+      val blocking = GuideJudge(Nil, blockedChannels = List("The Rulebook Explainer"))
+      blocking.video(
+        found,
+        LinkCheck.OpensVideo("How to play Catan", " the rulebook explainer "),
+        "Catan"
+      ) shouldBe None
+      blocking.video(found, LinkCheck.OpensVideo("How to play Catan", "Teacher"), "Catan") should not be empty
+
+    "be stored at its plain YouTube address" in:
+      val tracked = FoundVideo("https://youtube.com/watch?noredirect=1&v=HGnwIlCn0EQ&pp=0gcJ", seen = true)
+      val link = judge.video(tracked, LinkCheck.OpensVideo("How to play Dominion", "T"), "Dominion")
+      link.map(l => (l.url, l.foundUrl)) shouldBe
+        Some(("https://www.youtube.com/watch?v=HGnwIlCn0EQ", Some("https://www.youtube.com/watch?v=HGnwIlCn0EQ")))
 
   "GuideStatus" should:
     "hold back a link whose status was mistyped" in:

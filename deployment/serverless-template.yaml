@@ -44,7 +44,7 @@ Parameters:
 
   GuidesDailyLimit:
     Type: Number
-    Default: 5
+    Default: 25
     Description: Most games to search for guides in a day (about 5 to 7 US cents each). 0 turns searching off.
     MinValue: 0
     MaxValue: 100

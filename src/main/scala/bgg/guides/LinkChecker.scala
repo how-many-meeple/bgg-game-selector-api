@@ -13,6 +13,8 @@ import scala.concurrent.duration.*
 
 enum LinkCheck:
   case Opens
+  // A rulebook players can read at once, rather than a page that offers one.
+  case OpensPdf
   case OpensVideo(title: String, channel: String)
   // The site answers but turns scripts away, so a person's browser may well open it.
   case Blocked
@@ -37,9 +39,7 @@ class HttpLinkChecker(backend: SyncBackend) extends LinkChecker with PdfProbe:
       case None     => checkPage(url, MaxRedirects)
 
   def probe(url: String): PdfCheck =
-    follow(url, MaxRedirects, readStart) match
-      case Some((code, start)) if code.isSuccess && start.startsWith(PdfSignature) => PdfCheck.IsPdf
-      case _                                                                       => PdfCheck.NotPdf
+    if checkPage(url, MaxRedirects) == LinkCheck.OpensPdf then PdfCheck.IsPdf else PdfCheck.NotPdf
 
   private def checkVideo(url: String): LinkCheck =
     basicRequest
@@ -55,8 +55,10 @@ class HttpLinkChecker(backend: SyncBackend) extends LinkChecker with PdfProbe:
       case Left(_)         => LinkCheck.Broken
 
   private def checkPage(url: String, redirectsLeft: Int): LinkCheck =
-    follow(url, redirectsLeft, _ => ()) match
-      case Some((code, _)) => if code.isSuccess then LinkCheck.Opens else failed(code)
+    follow(url, redirectsLeft, readStart) match
+      case Some((code, start)) if code.isSuccess =>
+        if start.startsWith(PdfSignature) then LinkCheck.OpensPdf else LinkCheck.Opens
+      case Some((code, _)) => failed(code)
       case None            => LinkCheck.Broken
 
   // Redirects are followed here, not by the HTTP client, so each address is checked to be public.

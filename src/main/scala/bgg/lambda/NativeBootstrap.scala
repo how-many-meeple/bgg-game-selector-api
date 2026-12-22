@@ -173,7 +173,7 @@ object NativeBootstrap:
       videos = BggXmlClient(config.bgg, httpBackend),
       finder = ClaudeGuideFinder(guides.anthropicApiKey, httpBackend),
       checker = checker,
-      judge = GuideJudge(guides.trustedHosts, guides.autoPublish),
+      judge = GuideJudge(guides.trustedHosts, guides.autoPublish, guides.blockedVideoChannels),
       dailyLimit = guides.searchesPerDay,
       clock = () => Instant.now()
     )

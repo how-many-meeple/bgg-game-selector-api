@@ -81,6 +81,19 @@
       "Resource": "arn:aws:dynamodb:*:*:table/production-bgg-*"
     },
     {
+      "Sid": "AnthropicKeySecret",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:CreateSecret",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:UpdateSecret",
+        "secretsmanager:TagResource",
+        "secretsmanager:PutSecretValue",
+        "secretsmanager:DeleteSecret"
+      ],
+      "Resource": "arn:aws:secretsmanager:*:*:secret:*/anthropic-api-key-*"
+    },
+    {
       "Sid": "CloudWatchManagement",
       "Effect": "Allow",
       "Action": [

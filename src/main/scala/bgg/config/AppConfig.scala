@@ -59,7 +59,9 @@ case class GuidesConfig(
     trustedHosts: List[String],
     anthropicKeySecretId: String = "",
     // Publish links the crawler is sure of without review. Off: every link waits for a person.
-    autoPublish: Boolean = false
+    autoPublish: Boolean = false,
+    // YouTube channels whose videos are never offered, such as AI-narrated ones.
+    blockedVideoChannels: List[String] = Nil
 ):
   def searchesPerDay: Int = if anthropicApiKey.isEmpty then 0 else dailyLimit
   def cardsPerDay: Int = if anthropicApiKey.isEmpty then 0 else cardsDailyLimit
@@ -118,7 +120,8 @@ object AppConfig:
       cardsDailyLimit = c.getInt("guides.cardsDailyLimit"),
       trustedHosts = c.getStringList("guides.trustedHosts").asScala.toList,
       anthropicKeySecretId = c.getString("guides.anthropicKeySecretId"),
-      autoPublish = c.getBoolean("guides.autoPublish")
+      autoPublish = c.getBoolean("guides.autoPublish"),
+      blockedVideoChannels = c.getStringList("guides.blockedVideoChannels").asScala.toList
     )
 
     AppConfig(bgg, cache, aws, server, guides)

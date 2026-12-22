@@ -78,10 +78,10 @@ class GuideCrawler(
     val videoNeed =
       if isPinned(known.video) || bggVideo.isDefined then VideoNeed.AlreadyFound else VideoNeed.Wanted
     if isPinned(known.rulebook) && videoNeed == VideoNeed.AlreadyFound then
-      Outcome.Searched(finish(known, WebGuides(None, bggVideo, costUsd = 0)))
+      Outcome.Searched(finish(known, WebGuides(None, bggVideo, costUsd = 0, rulebookIsPdf = false)))
     else
       val rejected = List(known.rulebook, known.video).flatten.filter(_.status == GuideStatus.Rejected).map(_.url)
-      searchWeb(GuideSearch(found.game, videoNeed, rejected)) match
+      searchWeb(GuideSearch(found.game, videoNeed, rejected), rulebookWanted = !isPinned(known.rulebook)) match
         case Left(GuideSearchFailure.Unavailable(reason)) =>
           logger.error(s"Search unavailable, stopping: $reason")
           Outcome.Stop
@@ -98,7 +98,9 @@ class GuideCrawler(
       .take(MaxVideoChecks)
       .map((video, url) => (video, url, checker.check(url)))
       .collectFirst {
-        case (_, url, LinkCheck.OpensVideo(title, channel)) =>
+        // BGG's title and language may be a translation: YouTube's own title must teach in English too.
+        case (_, url, LinkCheck.OpensVideo(title, channel))
+            if VideoTitle.teaches(title, found.game.name) && !judge.isBlocked(channel) =>
           judge.found(url, confident = true, Some(channel), Some(title))
         // YouTube won't describe a video that can't be embedded, but it still plays there.
         case (video, url, LinkCheck.Blocked) => judge.found(url, confident = true, None, Some(video.title))
@@ -107,22 +109,30 @@ class GuideCrawler(
   private def isLesson(video: BggVideo, game: GameData): Boolean =
     video.category == "instructional" && video.language == "English" && VideoTitle.teaches(video.title, game.name)
 
-  private def searchWeb(search: GuideSearch): Either[GuideSearchFailure, WebGuides] =
+  // A second search is only worth paying for when the rulebook it may find would be used.
+  private def searchWeb(search: GuideSearch, rulebookWanted: Boolean): Either[GuideSearchFailure, WebGuides] =
     finder.find(search).map { found =>
       val judged = judgeLinks(found, search)
       found.rulebook
-        .filter(_ => judged.rulebook.isEmpty)
-        .fold(judged)(broken => searchAgain(search, judged, broken.url))
+        .filter(_ => rulebookWanted && !judged.rulebookIsPdf)
+        .fold(judged)(first => searchAgain(search, judged, first.url))
     }
 
-  // Once more, because the rulebook found doesn't open. What the first search did find is kept.
-  private def searchAgain(search: GuideSearch, first: WebGuides, brokenUrl: String): WebGuides =
+  // Once more, because the rulebook found doesn't open or isn't a PDF. What the first search did find
+  // is kept, and a page it found stays unless a PDF replaces it.
+  private def searchAgain(search: GuideSearch, first: WebGuides, unusedUrl: String): WebGuides =
     val videoNeed = if first.video.isDefined then VideoNeed.AlreadyFound else search.video
-    val again = search.copy(video = videoNeed, avoid = brokenUrl :: search.avoid)
+    val again = search.copy(video = videoNeed, avoid = unusedUrl :: search.avoid)
     finder.find(again) match
       case Right(found) =>
         val second = judgeLinks(found, again)
-        WebGuides(second.rulebook, first.video.orElse(second.video), first.costUsd + second.costUsd)
+        val rulebook = if second.rulebookIsPdf then second.rulebook else first.rulebook.orElse(second.rulebook)
+        WebGuides(
+          rulebook,
+          first.video.orElse(second.video),
+          first.costUsd + second.costUsd,
+          second.rulebookIsPdf
+        )
       case Left(GuideSearchFailure.NoAnswer(reason, cost)) =>
         logger.warn(s"No answer to the second search for ${search.game.name}: $reason")
         first.copy(costUsd = first.costUsd + cost)
@@ -131,12 +141,14 @@ class GuideCrawler(
         first
 
   private def judgeLinks(found: FoundGuides, search: GuideSearch): WebGuides =
+    val rulebook = found.rulebook.map(r => r -> checker.check(r.url))
     WebGuides(
-      rulebook = found.rulebook.flatMap(r => judge.rulebook(r, checker.check(r.url))),
+      rulebook = rulebook.flatMap((found, check) => judge.rulebook(found, check)),
       video = found.video
         .filter(_ => search.video == VideoNeed.Wanted)
         .flatMap(v => judge.video(v, checker.check(v.url), search.game.name)),
-      costUsd = found.costUsd
+      costUsd = found.costUsd,
+      rulebookIsPdf = rulebook.exists((_, check) => check == LinkCheck.OpensPdf)
     )
 
   // Keeps the early retry recordStart set, along with any video BGG gave.
@@ -194,7 +206,12 @@ object GuideCrawler:
   private val MaxVideoChecks = 3
 
   private case class Due(game: StoredGame, known: Option[GuideRecord])
-  private case class WebGuides(rulebook: Option[GuideLink], video: Option[GuideLink], costUsd: BigDecimal)
+  private case class WebGuides(
+      rulebook: Option[GuideLink],
+      video: Option[GuideLink],
+      costUsd: BigDecimal,
+      rulebookIsPdf: Boolean
+  )
 
   private enum Outcome:
     case Searched(record: GuideRecord)
