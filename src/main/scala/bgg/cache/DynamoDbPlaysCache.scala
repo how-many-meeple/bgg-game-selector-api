@@ -63,13 +63,9 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
       .expressionAttributeValues(Map(":u" -> AttributeValue.fromS(username)).asJava)
       .build()
 
-    tryAwsCall(client.query(request), s"Error loading plays for $username")
-      .filter(_.hasItems)
-      .map { response =>
-        response
-          .items()
-          .asScala
-          .toList
+    tryAwsCall(queryAll(request), s"Error loading plays for $username")
+      .map { items =>
+        items
           .flatMap { item =>
             Option(item.get("data"))
               .flatMap(attr => decodeJson[List[PlayData]](attr.s(), s"plays chunk for $username"))
@@ -286,10 +282,13 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
       .expressionAttributeNames(Map("#p" -> "page").asJava)
       .build()
 
-    tryAwsCall(client.query(request), s"Error listing pages for $username")
-      .filter(_.hasItems)
-      .toList
-      .flatMap(_.items().asScala.map(_.get("page").n().toInt))
+    tryAwsCall(queryAll(request), s"Error listing pages for $username").toList.flatten
+      .map(_.get("page").n().toInt)
+
+  // A query returns at most 1 MB per call, so a long play history spans several responses: the
+  // paginator follows LastEvaluatedKey until every item for the player has been read.
+  private def queryAll(request: QueryRequest): List[java.util.Map[String, AttributeValue]] =
+    client.queryPaginator(request).items().asScala.toList
 
   private def deleteAllPages(username: String): Unit =
     pageNumbers(username).foreach { page =>
