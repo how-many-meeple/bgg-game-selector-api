@@ -10,20 +10,24 @@ class GuideJudgeSpec extends AnyWordSpec with Matchers:
   private val good =
     FoundRulebook("https://publisher.com/r.pdf", "publisher", EditionMatch.ThisEdition, None, seen = true)
 
-  private def status(found: FoundRulebook, check: LinkCheck = LinkCheck.Opens): Option[GuideStatus] =
+  private def status(found: FoundRulebook, check: LinkCheck = LinkCheck.OpensPdf): Option[GuideStatus] =
     judge.rulebook(found, check).map(_.status)
 
   "A rulebook" should:
     "wait for review, even one the crawler is sure of, unless auto-publishing is on" in:
       status(good) shouldBe Some(GuideStatus.Review)
-      judge.rulebook(good, LinkCheck.Opens).map(_.confident) shouldBe Some(true)
+      judge.rulebook(good, LinkCheck.OpensPdf).map(_.confident) shouldBe Some(true)
 
-    "be published from a trusted site with auto-publishing on, even one that blocks scripts" in:
-      autoJudge.rulebook(good, LinkCheck.Opens).map(_.status) shouldBe Some(GuideStatus.Live)
-      autoJudge.rulebook(good, LinkCheck.Blocked).map(_.status) shouldBe Some(GuideStatus.Live)
+    "be published from a trusted site with auto-publishing on" in:
+      autoJudge.rulebook(good, LinkCheck.OpensPdf).map(_.status) shouldBe Some(GuideStatus.Live)
+
+    "not be sure of a page, or of a file it can't open to see is a PDF" in:
+      autoJudge.rulebook(good, LinkCheck.Opens).map(l => (l.status, l.confident)) shouldBe
+        Some((GuideStatus.Review, false))
+      autoJudge.rulebook(good, LinkCheck.Blocked).map(_.confident) shouldBe Some(false)
 
     "record the address it was found at" in:
-      judge.rulebook(good, LinkCheck.Opens).flatMap(_.foundUrl) shouldBe Some(good.url)
+      judge.rulebook(good, LinkCheck.OpensPdf).flatMap(_.foundUrl) shouldBe Some(good.url)
 
     "not be sure when the site, edition or address is in doubt" in:
       val doubtful = List(
@@ -32,7 +36,7 @@ class GuideJudgeSpec extends AnyWordSpec with Matchers:
         good.copy(edition = EditionMatch.DifferentEdition),
         good.copy(seen = false)
       )
-      doubtful.flatMap(autoJudge.rulebook(_, LinkCheck.Opens)).map(_.confident).distinct shouldBe List(false)
+      doubtful.flatMap(autoJudge.rulebook(_, LinkCheck.OpensPdf)).map(_.confident).distinct shouldBe List(false)
 
     "wait for review when the site, edition or address is in doubt" in:
       status(good.copy(url = "https://elsewhere.com/r.pdf")) shouldBe Some(GuideStatus.Review)

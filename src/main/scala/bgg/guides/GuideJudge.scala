@@ -11,7 +11,9 @@ class GuideJudge(trustedHosts: List[String], autoPublish: Boolean = false):
     GuideLink(url, status, source, detail, confident, Some(url))
 
   def rulebook(found: FoundRulebook, check: LinkCheck): Option[GuideLink] =
-    val sure = found.seen && found.edition == EditionMatch.ThisEdition && WebAddress.isOn(trustedHosts, found.url)
+    // Only a PDF it opened: a page may hold only a download link that expires, or none at all.
+    val sure = found.seen && found.edition == EditionMatch.ThisEdition && check == LinkCheck.OpensPdf &&
+      WebAddress.isOn(trustedHosts, found.url)
     Option.when(isReal(found.seen, check))(this.found(found.url, sure, Some(found.source), found.editionDetail))
 
   def video(found: FoundVideo, check: LinkCheck, gameName: String): Option[GuideLink] =

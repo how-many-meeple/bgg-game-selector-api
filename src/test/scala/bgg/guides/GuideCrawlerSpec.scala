@@ -14,6 +14,7 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
   private val now = Instant.parse("2026-12-14T12:00:00Z")
   private val rules = "https://publisher.com/rules.pdf"
   private val otherRules = "https://publisher.com/rules-v2.pdf"
+  private val rulesPage = "https://publisher.com/catan"
   private val bggLesson =
     BggVideo("How to play Catan", "instructional", "English", "http://www.youtube.com/watch?v=bggbggbggbg")
   private val bggLessonUrl = "https://www.youtube.com/watch?v=bggbggbggbg"
@@ -55,7 +56,8 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
         answers.lift(searches.size - 1).getOrElse(Right(answer(None)))
 
     private val checker = new LinkChecker:
-      def check(url: String): LinkCheck = checks.getOrElse(url, LinkCheck.Opens)
+      def check(url: String): LinkCheck =
+        checks.getOrElse(url, if url.endsWith(".pdf") then LinkCheck.OpensPdf else LinkCheck.Opens)
 
     private val games = new StoredGames:
       def all(): List[StoredGame] = stored
@@ -160,6 +162,18 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
       s.searches.head.video shouldBe VideoNeed.Wanted
       s.saved.video shouldBe None
 
+    "pass over a BGG video whose YouTube title shows it isn't an English lesson" in:
+      val secondUrl = "https://www.youtube.com/watch?v=secondsecon"
+      val s = Scenario(
+        bggVideos = List(bggLesson, bggLesson.copy(url = secondUrl)),
+        checks = Map(
+          bggLessonUrl -> LinkCheck.OpensVideo("Catan speluitleg: alle spelregels uitgelegd", "BRDGMZ"),
+          secondUrl -> LinkCheck.OpensVideo("How to play Catan", "Teacher")
+        )
+      )
+      s.run()
+      s.saved.video.map(_.url) shouldBe Some(secondUrl)
+
     "take a BGG video YouTube won't let be embedded" in:
       val s = Scenario(bggVideos = List(bggLesson), checks = Map(bggLessonUrl -> LinkCheck.Blocked))
       s.run()
@@ -182,6 +196,29 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
       )
       s.saved.rulebook.map(_.url) shouldBe Some(otherRules)
       s.saved.video.map(_.url) shouldBe Some(webLessonUrl)
+
+    "search again for a PDF when the rulebook found is a page, and take the PDF" in:
+      val s = Scenario(
+        answers = List(Right(answer(Some(foundRules(rulesPage)))), Right(answer(Some(foundRules(otherRules)))))
+      )
+      s.run().costUsd shouldBe BigDecimal("0.10")
+      s.searches.toList.map(_.avoid) shouldBe List(Nil, List(rulesPage))
+      s.saved.rulebook.map(l => (l.url, l.confident)) shouldBe Some((otherRules, true))
+
+    "keep the page, unsure of it, when the second search finds no PDF" in:
+      val anotherPage = "https://publisher.com/catan-rules"
+      val s = Scenario(
+        answers = List(Right(answer(Some(foundRules(rulesPage)))), Right(answer(Some(foundRules(anotherPage)))))
+      )
+      s.run()
+      s.saved.rulebook.map(l => (l.url, l.status, l.confident)) shouldBe
+        Some((rulesPage, GuideStatus.Review, false))
+
+    "not search again for a rulebook a person pinned" in:
+      val s = Scenario(answers = List(Right(answer(Some(foundRules(rulesPage))))))
+      s.store.save(known(Some(GuideLink(rules, GuideStatus.Pinned))))
+      s.run()
+      s.searches.size shouldBe 1
 
     "count the cost of a second search that fails" in:
       val s = Scenario(
@@ -278,7 +315,10 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
       s.saved.rulebook.map(_.url) shouldBe Some(otherRules)
 
     "need no web search when the rulebook is pinned and BGG has a video" in:
-      val s = Scenario(bggVideos = List(bggLesson), checks = Map(bggLessonUrl -> LinkCheck.OpensVideo("x", "y")))
+      val s = Scenario(
+        bggVideos = List(bggLesson),
+        checks = Map(bggLessonUrl -> LinkCheck.OpensVideo("How to play Catan", "y"))
+      )
       s.store.save(known(Some(live.copy(status = GuideStatus.Pinned))))
       s.run().costUsd shouldBe BigDecimal(0)
       s.searches shouldBe empty

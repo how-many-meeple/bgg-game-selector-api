@@ -121,7 +121,9 @@ class ClaudeGuideFinderSpec extends AnyWordSpec with Matchers:
       val prompt = GuidePrompt(search)
       prompt should include("Name: Catan")
       prompt should include("Publisher: KOSMOS")
-      prompt should include("A video in English")
+      prompt should include("A video spoken in English")
+      prompt should include("Link the PDF file itself")
+      prompt should include("never a BoardGameGeek download link")
       (prompt should not).include("no use")
 
     "ask for no video when one is known, and name addresses to avoid" in:

@@ -44,6 +44,10 @@ class HttpLinkCheckerSpec extends AnyWordSpec with Matchers:
       check(StatusCode.Forbidden) shouldBe LinkCheck.Blocked
       check(StatusCode.NotFound) shouldBe LinkCheck.Broken
 
+    "open as a PDF when it serves one" in:
+      HttpLinkChecker(SyncBackendStub.whenAnyRequest.thenRespondAdjust("%PDF-1.7 ..."))
+        .check("https://example.com/r") shouldBe LinkCheck.OpensPdf
+
     "be followed through redirects" in:
       checker {
         case "https://example.com/a"     => (StatusCode.Found, Some("/b c"))
