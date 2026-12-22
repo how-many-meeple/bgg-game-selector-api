@@ -71,6 +71,9 @@ class DynamoDbPlaysCache(client: DynamoDbClient, tableName: String, clock: () =>
               .flatMap(attr => decodeJson[List[PlayData]](attr.s(), s"plays chunk for $username"))
               .getOrElse(Nil)
           }
+          // A page an earlier clear missed can hold plays a later scan wrote again: each play
+          // counts once, or play counts (and the drift check against BGG's total) double up.
+          .distinctBy(_.playId)
           .sortBy(_.playId)(Ordering[Int].reverse)
       }
       .filter(_.nonEmpty)
