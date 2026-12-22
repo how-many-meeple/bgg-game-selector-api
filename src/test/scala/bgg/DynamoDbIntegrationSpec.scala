@@ -276,6 +276,29 @@ class DynamoDbIntegrationSpec extends AnyWordSpec with Matchers with BeforeAndAf
       cache.load("loader").map(_.map(_.playId)) shouldBe Some(List(12, 11, 10))
       cache.maxPlayId("loader") shouldBe Some(12)
 
+    "load a history larger than one query response" in:
+      val cache = DynamoDbPlaysCache(client, "plays")
+      // DynamoDB returns at most 1 MB per query, so ~2.4 MB of pages needs several responses.
+      val longName = "x" * 3000
+      val pages = 8
+      val perPage = 100
+      (0 until pages).foreach { page =>
+        val ids = (page * perPage + 1) to ((page + 1) * perPage)
+        cache.append("prolific", ids.toList.map(id => play(id).copy(gameName = longName)))
+      }
+
+      val loaded = cache.load("prolific").getOrElse(Nil).map(_.playId)
+      // Compared by size and ends: a full list in the failure message runs to hundreds of ids.
+      loaded.size shouldBe pages * perPage
+      loaded.distinct.size shouldBe loaded.size
+      loaded.headOption shouldBe Some(pages * perPage)
+      loaded.lastOption shouldBe Some(1)
+
+      cache.clear("prolific")
+
+      cache.load("prolific") shouldBe None
+      cache.maxPlayId("prolific") shouldBe None
+
   "DynamoDbVectorStore" should:
     "save and load a vector" in:
       val store = DynamoDbVectorStore(client, "vectors")
