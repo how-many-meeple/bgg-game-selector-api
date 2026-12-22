@@ -64,6 +64,21 @@ class GuideJudgeSpec extends AnyWordSpec with Matchers:
     "be dropped when it doesn't open" in:
       videoStatus(LinkCheck.Broken) shouldBe None
 
+    "be dropped when it comes from a blocked channel, however it is spelt" in:
+      val blocking = GuideJudge(Nil, blockedChannels = List("The Rulebook Explainer"))
+      blocking.video(
+        found,
+        LinkCheck.OpensVideo("How to play Catan", " the rulebook explainer "),
+        "Catan"
+      ) shouldBe None
+      blocking.video(found, LinkCheck.OpensVideo("How to play Catan", "Teacher"), "Catan") should not be empty
+
+    "be stored at its plain YouTube address" in:
+      val tracked = FoundVideo("https://youtube.com/watch?noredirect=1&v=HGnwIlCn0EQ&pp=0gcJ", seen = true)
+      val link = judge.video(tracked, LinkCheck.OpensVideo("How to play Dominion", "T"), "Dominion")
+      link.map(l => (l.url, l.foundUrl)) shouldBe
+        Some(("https://www.youtube.com/watch?v=HGnwIlCn0EQ", Some("https://www.youtube.com/watch?v=HGnwIlCn0EQ")))
+
   "GuideStatus" should:
     "hold back a link whose status was mistyped" in:
       GuideStatus.fromDbKey("pined") shouldBe GuideStatus.Review

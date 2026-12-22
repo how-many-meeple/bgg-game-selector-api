@@ -125,6 +125,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers:
       config.server.port shouldBe 8080
       config.server.allowedOrigins shouldBe List("*")
       config.guides.trustedHosts should contain("boardgamegeek.com")
+      config.guides.blockedVideoChannels should contain("The Rulebook Explainer")
 
     "search for no guides unless both a key and a daily limit are set" in:
       GuidesConfig("", 5, 0, Nil).searchesPerDay shouldBe 0

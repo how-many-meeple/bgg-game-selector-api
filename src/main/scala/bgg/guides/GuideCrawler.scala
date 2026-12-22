@@ -99,7 +99,8 @@ class GuideCrawler(
       .map((video, url) => (video, url, checker.check(url)))
       .collectFirst {
         // BGG's title and language may be a translation: YouTube's own title must teach in English too.
-        case (_, url, LinkCheck.OpensVideo(title, channel)) if VideoTitle.teaches(title, found.game.name) =>
+        case (_, url, LinkCheck.OpensVideo(title, channel))
+            if VideoTitle.teaches(title, found.game.name) && !judge.isBlocked(channel) =>
           judge.found(url, confident = true, Some(channel), Some(title))
         // YouTube won't describe a video that can't be embedded, but it still plays there.
         case (video, url, LinkCheck.Blocked) => judge.found(url, confident = true, None, Some(video.title))

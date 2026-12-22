@@ -6,7 +6,7 @@ private[guides] object GuidePrompt:
   private val VideoWanted =
     "A video spoken in English that teaches the whole physical game: an English title on a video in another " +
       "language won't do. Prefer the publisher's own or a well-known teaching " +
-      "channel, and a YouTube address. Not a review, a playthrough, a single turn, or a lesson for a digital version. " +
+      "channel, and a YouTube address, with a real presenter rather than an AI voice. Not a review, a playthrough, a single turn, or a lesson for a digital version. " +
       "Search for the rulebook and the video separately, and leave enough searches for both."
   private val NoVideoWanted =
     "No video is needed: use null for video_url, and spend every search on the rulebook."

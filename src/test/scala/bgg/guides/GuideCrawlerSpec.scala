@@ -69,7 +69,7 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
         videos,
         finder,
         checker,
-        GuideJudge(List("publisher.com"), autoPublish),
+        GuideJudge(List("publisher.com"), autoPublish, blockedChannels = List("AI Explainer")),
         dailyLimit,
         () => time
       )
@@ -168,6 +168,18 @@ class GuideCrawlerSpec extends AnyWordSpec with Matchers:
         bggVideos = List(bggLesson, bggLesson.copy(url = secondUrl)),
         checks = Map(
           bggLessonUrl -> LinkCheck.OpensVideo("Catan speluitleg: alle spelregels uitgelegd", "BRDGMZ"),
+          secondUrl -> LinkCheck.OpensVideo("How to play Catan", "Teacher")
+        )
+      )
+      s.run()
+      s.saved.video.map(_.url) shouldBe Some(secondUrl)
+
+    "pass over a BGG video from a blocked channel" in:
+      val secondUrl = "https://www.youtube.com/watch?v=secondsecon"
+      val s = Scenario(
+        bggVideos = List(bggLesson, bggLesson.copy(url = secondUrl)),
+        checks = Map(
+          bggLessonUrl -> LinkCheck.OpensVideo("How to play Catan", "AI Explainer"),
           secondUrl -> LinkCheck.OpensVideo("How to play Catan", "Teacher")
         )
       )

@@ -32,18 +32,30 @@ cd deployment
 sam deploy \
   --template-file serverless-template.yaml \
   --stack-name bgg-game-selector-api \
-  --capabilities CAPABILITY_IAM \
+  --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM \
   --region us-east-1 \
   --profile bgg-deployer \
   --parameter-overrides \
     EnvironmentName=production \
     RateLimitPerMinute=100 \
     BurstLimit=200 \
-    AllowedOrigins="https://*.howmanymeeple.com" \
-    BggAccessToken="your-bgg-api-token" \
+    ApiDomainName=api.howmanymeeple.com \
+    CertificateArn="arn:aws:acm:us-east-1:<account>:certificate/<id>" \
+    GuidesDailyLimit=25 \
   --resolve-s3 \
   --no-confirm-changeset
 ```
+
+`BggAccessToken` keeps its stored value when left out of an update; give it on the first deployment. `CAPABILITY_NAMED_IAM` is needed because the guide crawler's role is named.
+
+The stack creates the Secrets Manager secret `<EnvironmentName>/anthropic-api-key` empty. After the first deployment that adds it, store the key, from a file so it stays out of shell history:
+
+```bash
+aws secretsmanager put-secret-value --secret-id production/anthropic-api-key \
+  --secret-string file://anthropic-key.txt
+```
+
+Guides are stored in `production-bgg-game-guides`.
 
 ### First Deployment
 
